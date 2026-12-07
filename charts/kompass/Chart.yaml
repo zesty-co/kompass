@@ -3,17 +3,17 @@ name: kompass
 description: Zesty Kompass Helm Charts
 icon: https://zesty.co/wp-content/uploads/2024/05/favicon-150x150.png
 type: application
-version: 0.6.4
+version: 0.6.5
 appVersion: 1.16.0
 dependencies:
   # zesty products
   - name: kompass-insights
     condition: kompass-insights.enabled
     repository: "https://zesty-co.github.io/kompass"
-    version: 2.3.36
+    version: 2.3.37
   - name: kompass-pod-placement
     repository: "https://zesty-co.github.io/kompass"
-    version: 0.1.29
+    version: 0.1.30
   - name: pod-rightsizing
     alias: rightsizing
     repository: "https://zesty-co.github.io/kompass"
@@ -53,7 +53,7 @@ dependencies:
     alias: kubeStateMetrics
     condition: kubeStateMetrics.enabled
     repository: https://prometheus-community.github.io/helm-charts
-    version: 9.0.1
+    version: 9.1.1
   - name: cert-manager
     repository: https://charts.jetstack.io
     condition: cert-manager.enabled

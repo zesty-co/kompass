@@ -1121,7 +1121,7 @@ kompass-bridge:
     # -- (string) Image tag. When empty, falls back to .Chart.AppVersion.
     # This chart requires a Bridge image supporting license-backed Kafka configuration;
     # main releases pin the newest published RC or stable Bridge release before packaging.
-    tag: v0.4.0
+    tag: v0.4.1
     # -- (string) Image pull policy.
     pullPolicy: Always
   # -- Actor cleanup requires a Bridge image containing the cleanup controller.
