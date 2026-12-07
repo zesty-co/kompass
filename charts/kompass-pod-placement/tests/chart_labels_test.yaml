@@ -1,0 +1,29 @@
+suite: Kubernetes chart label values
+templates:
+  - templates/serviceaccount.yaml
+tests:
+  - it: identifies an ordinary release
+    chart:
+      version: 1.2.3
+    asserts:
+      - equal:
+          path: metadata.labels["helm.sh/chart"]
+          value: kompass-pod-placement-1.2.3
+
+  - it: accepts a version separator at the label length boundary
+    chart:
+      version: 1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tail
+    asserts: &validChartLabel
+      - matchRegex:
+          path: metadata.labels["helm.sh/chart"]
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$'
+
+  - it: accepts build metadata at the label length boundary
+    chart:
+      version: 1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa+build
+    asserts: *validChartLabel
+
+  - it: accepts consecutive separators at the label length boundary
+    chart:
+      version: 1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.--.tail
+    asserts: *validChartLabel

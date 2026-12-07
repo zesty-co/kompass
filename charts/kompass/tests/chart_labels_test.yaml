@@ -1,0 +1,29 @@
+suite: Kubernetes chart label values
+templates:
+  - templates/bridge/deployment.yaml
+tests:
+  - it: identifies an ordinary release
+    chart:
+      version: 1.2.3
+    asserts:
+      - equal:
+          path: metadata.labels["helm.sh/chart"]
+          value: kompass-1.2.3
+
+  - it: accepts the full source candidate version
+    chart:
+      version: 0.6.10-dev.shaedd6de9779df787f27ef9feba2e874529b34364c.pipeline3113633865
+    asserts: &validChartLabel
+      - matchRegex:
+          path: metadata.labels["helm.sh/chart"]
+          pattern: '^[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$'
+
+  - it: accepts build metadata at the label length boundary
+    chart:
+      version: 1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa+build
+    asserts: *validChartLabel
+
+  - it: accepts consecutive separators at the label length boundary
+    chart:
+      version: 1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.--.tail
+    asserts: *validChartLabel
