@@ -77,7 +77,10 @@ tests:
           content: {apiGroups: [kompass.zesty.co], resources: [clustervirtualworkloads], verbs: [get, list, watch, patch, update]}
       - contains:
           path: rules
-          content: {apiGroups: [kompass.zesty.co], resources: [clustervirtualworkloads, virtualworkloads], verbs: [create, delete, get, list, patch, update, watch]}
+          content: {apiGroups: [kompass.zesty.co], resources: [clustervirtualworkloads, clusterworkloadproperties, virtualworkloads, workloadproperties], verbs: [create, delete, get, list, patch, update, watch]}
+      - contains:
+          path: rules
+          content: {apiGroups: [kompass.zesty.co], resources: [clustervirtualworkloads/status, clusterworkloadproperties/status, virtualworkloads/status, workloadproperties/status], verbs: [get, patch, update]}
 
   - it: grants external catalog reads without catalog-loop mutations when disabled
     documentIndex: 0
@@ -134,7 +137,7 @@ tests:
           content: {apiGroups: [kompass.zesty.co], resources: [clustervirtualworkloads], verbs: [get, list, watch]}
       - contains:
           path: rules
-          content: {apiGroups: [kompass.zesty.co], resources: [clustervirtualworkloads, virtualworkloads], verbs: [create, delete, get, list, patch, update, watch]}
+          content: {apiGroups: [kompass.zesty.co], resources: [clustervirtualworkloads, clusterworkloadproperties, virtualworkloads, workloadproperties], verbs: [create, delete, get, list, patch, update, watch]}
       - notContains:
           path: rules
           content: {apiGroups: [apps], resources: [deployments], verbs: [patch, update]}
@@ -219,7 +222,6 @@ tests:
         - Group: example.io
           Version: v1
           Kind: Application
-          Alias: application
     asserts:
       - contains:
           path: rules
@@ -234,7 +236,6 @@ tests:
         - Group: example.io
           Version: v1
           Kind: Application
-          Alias: application
     asserts:
       - contains:
           path: rules
@@ -253,7 +254,6 @@ tests:
         - Group: example.io
           Version: v1
           Kind: Application
-          Alias: application
     asserts:
       - contains:
           path: rules
@@ -272,7 +272,6 @@ tests:
         - Group: example.io
           Version: v1
           Kind: Application
-          Alias: application
     asserts:
       - contains:
           path: rules
@@ -293,7 +292,6 @@ tests:
         - Group: example.io
           Version: v1
           Kind: Application
-          Alias: person
     asserts:
       - contains:
           path: rules
@@ -311,17 +309,14 @@ tests:
         - Group: example.io
           Version: v1
           Kind: Person
-          Alias: Person
           Resource: people
         - Group: ""
           Version: v2
           Kind: Gadget
-          Alias: Gadget
           Resource: gadgets
         - Group: example.io
           Version: v2
           Kind: Person
-          Alias: PersonV2
           Resource: peoplev2
     asserts:
       - contains:
@@ -343,24 +338,32 @@ tests:
             resources: [gadgets]
             verbs: [get, list, watch, patch, update]
 
-  - it: rejects additional supported kinds missing Alias
+  - it: rejects additional supported kinds missing Kind
     set:
       enabled: true
       global:
         additionalSupportedKinds:
         - Group: example.io
           Version: v1
-          Kind: Person
     asserts:
       - failedTemplate:
           {}
 
-  - it: grants unrestricted reads of secrets in the release namespace
+  - it: grants existing ConfigMap and Secret access in the release namespace
     documentIndex: 1
     set:
       enabled: true
       secret: custom-rightsizing-secret
     asserts:
+      - equal:
+          path: metadata.namespace
+          value: zesty-system
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [configmaps]
+            verbs: [get, list, watch, create, patch, update]
       - contains:
           path: rules
           content:

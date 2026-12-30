@@ -222,6 +222,21 @@ spec:
                 description: Specifies whether Pods associated with deferred actions
                   are evicted when the actions are created. The default is false.
                 type: boolean
+              gpu:
+                description: GPU recommendation policy. Omission disables GPU management
+                  for this policy.
+                properties:
+                  optimizationStrategy:
+                    default: max
+                    description: Temporal strategy applied after per-timestamp replica
+                      Max aggregation.
+                    enum:
+                    - p85
+                    - p95
+                    - p99
+                    - max
+                    type: string
+                type: object
               lookbackPeriod:
                 default: 72h
                 description: Period of historical workload metrics used to generate
@@ -354,10 +369,6 @@ spec:
             x-kubernetes-validations:
             - message: startupBoost requires preferInPlace to be true
               rule: '!has(self.startupBoost) || self.preferInPlace'
-            - message: cpu optimization cannot be removed from an existing policy
-              rule: '!(has(oldSelf.cpu) && !has(self.cpu))'
-            - message: memory optimization cannot be removed from an existing policy
-              rule: '!(has(oldSelf.memory) && !has(self.memory))'
           status:
             description: PolicyStatus defines the observed state of Policy
             properties:
@@ -439,6 +450,15 @@ spec:
                 type: object
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: cpu optimization cannot be removed from an existing policy
+          rule: self.metadata.name in ['balanced', 'cost-focused', 'stability-focused',
+            'dynamic-policy'] || !has(oldSelf.spec) || !has(oldSelf.spec.cpu) || (has(self.spec)
+            && has(self.spec.cpu))
+        - message: memory optimization cannot be removed from an existing policy
+          rule: self.metadata.name in ['balanced', 'cost-focused', 'stability-focused',
+            'dynamic-policy'] || !has(oldSelf.spec) || !has(oldSelf.spec.memory) ||
+            (has(self.spec) && has(self.spec.memory))
     served: true
     storage: true
     subresources:

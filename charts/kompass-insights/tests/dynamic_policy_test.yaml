@@ -1,0 +1,326 @@
+suite: Dynamic Policy scheduled calculation
+templates:
+  - templates/dynamic-policy/worker.yaml
+release:
+  namespace: policy-fixture
+tests:
+  - it: creates no worker resources before an image tag is supplied
+    set:
+      internal.dynamicPolicy.imageTag: ""
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: checks hourly with the selected image, worker identity and resource requests
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+      internal.dynamicPolicy.repository: registry.example/zesty-k8s/kompass-dynamic-policy
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.schedule
+          value: "0 * * * *"
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name == "BRIDGE_ENABLED")]
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name == "BRIDGE_HOST")]
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name == "BRIDGE_PORT")]
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name == "ORG_ID")]
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name == "CLUSTER_ID")]
+      - equal:
+          path: spec.suspend
+          value: false
+      - equal:
+          path: spec.concurrencyPolicy
+          value: Forbid
+      - equal:
+          path: spec.jobTemplate.spec.activeDeadlineSeconds
+          value: 18000
+      - equal:
+          path: spec.jobTemplate.spec.backoffLimit
+          value: 0
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.restartPolicy
+          value: Never
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.serviceAccountName
+          value: kompass-dynamic-policy
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: registry.example/zesty-k8s/kompass-dynamic-policy:fixture-sha
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].command
+          value: ["/kompass-dynamic-policy"]
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources
+          value:
+            requests: {cpu: 200m, memory: 128Mi}
+            limits: {memory: 512Mi}
+
+  - it: passes the install namespace, configured policy source and VM endpoint to the worker
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+      internal.dynamicPolicy.rightsizingConfigMap: custom-policy-source
+      internal.dynamicPolicy.schedule: "15 2 * * *"
+      internal.dynamicPolicy.suspend: true
+      internal.dynamicPolicy.activeDeadlineSeconds: 1800
+      internal.dynamicPolicy.resources.requests: {cpu: 250m, memory: 192Mi}
+      internal.dynamicPolicy.resources.limits.memory: 768Mi
+      global.kompass-bridge.enabled: false
+      global.zestyImageRegistry: mirror.example:5000
+      global.imagePullSecrets: [{name: registry-auth}]
+      global.automountServiceAccountToken: false
+      global.victoriaMetricsRemoteUrl: http://metrics:8427
+      image.pullPolicy: IfNotPresent
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.schedule
+          value: "15 2 * * *"
+      - equal:
+          path: spec.suspend
+          value: true
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].resources
+          value:
+            requests: {cpu: 250m, memory: 192Mi}
+            limits: {memory: 768Mi}
+      - equal:
+          path: spec.jobTemplate.spec.activeDeadlineSeconds
+          value: 1800
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.automountServiceAccountToken
+          value: false
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.volumes
+          value:
+            - name: kube-api
+              projected:
+                sources:
+                  - serviceAccountToken: {path: token, expirationSeconds: 3600}
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items: [{key: ca.crt, path: ca.crt}]
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].volumeMounts
+          value:
+            - name: kube-api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.imagePullSecrets
+          value: [{name: registry-auth}]
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: mirror.example:5000/zesty-k8s/kompass-dynamic-policy:fixture-sha
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          value:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: VICTORIAMETRICS_URL
+              value: http://metrics:8427
+            - name: RIGHTSIZING_CONFIGMAP
+              value: custom-policy-source
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].envFrom
+
+  - it: reads optional Bridge and identity keys from the installation when connected
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+      global.kompass-bridge.enabled: true
+      fullnameOverride: custom-insights
+      insights.secret: custom-identity
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: BRIDGE_ENABLED
+            valueFrom:
+              configMapKeyRef: {name: custom-insights-cm, key: BRIDGE_ENABLED, optional: true}
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: BRIDGE_HOST
+            valueFrom:
+              configMapKeyRef: {name: custom-insights-cm, key: BRIDGE_HOST, optional: true}
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: BRIDGE_PORT
+            valueFrom:
+              configMapKeyRef: {name: custom-insights-cm, key: BRIDGE_PORT, optional: true}
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: ORG_ID
+            valueFrom:
+              secretKeyRef: {name: custom-identity, key: ORG_ID, optional: true}
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: CLUSTER_ID
+            valueFrom:
+              secretKeyRef: {name: custom-identity, key: CLUSTER_ID, optional: true}
+
+  - it: ignores obsolete processing values during upgrades
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+      internal.dynamicPolicy.batchSize: 0
+      internal.dynamicPolicy.workerCount: 0.5
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content: {name: RIGHTSIZING_CONFIGMAP, value: kompass-rightsizing-config}
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name == "BATCH_SIZE")]
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name == "WORKER_COUNT")]
+
+  - it: leaves settings and the completion report to the worker
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+    asserts:
+      - not: true
+        containsDocument:
+          apiVersion: v1
+          kind: ConfigMap
+          name: kompass-dynamic-policy-config
+          any: true
+      - not: true
+        containsDocument:
+          apiVersion: v1
+          kind: ConfigMap
+          name: kompass-dynamic-policy
+          any: true
+
+  - it: scopes ConfigMap creation to the namespace, reads to named objects and patches to the report
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+      internal.dynamicPolicy.rightsizingConfigMap: custom-policy-source
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: policy-fixture
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [configmaps]
+              resourceNames: [custom-policy-source, kompass-dynamic-policy-config]
+              verbs: [get]
+            - apiGroups: [""]
+              resources: [configmaps]
+              resourceNames: [kompass-dynamic-policy]
+              verbs: [get, patch]
+            - apiGroups: [""]
+              resources: [configmaps]
+              verbs: [create]
+
+  - it: binds the namespaced Role exclusively to the worker service account
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+    documentSelector:
+      path: kind
+      value: RoleBinding
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: policy-fixture
+      - equal:
+          path: roleRef
+          value: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kompass-dynamic-policy}
+      - equal:
+          path: subjects
+          value: [{kind: ServiceAccount, name: kompass-dynamic-policy, namespace: policy-fixture}]
+
+  - it: reads configured Rightsizing policies and only the balanced Horizontal Scaling fallback
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kompass-dynamic-policy.policy-fixture
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [rightsizing.kompass.zesty.co]
+              resources: [policies]
+              verbs: [get]
+            - apiGroups: [horizontalscaling.kompass.zesty.co]
+              resources: [policies]
+              resourceNames: [balanced]
+              verbs: [get]
+
+  - it: binds cluster policy reads to the worker in the installation namespace
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kompass-dynamic-policy.policy-fixture
+      - equal:
+          path: roleRef
+          value: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: kompass-dynamic-policy.policy-fixture}
+      - equal:
+          path: subjects
+          value: [{kind: ServiceAccount, name: kompass-dynamic-policy, namespace: policy-fixture}]
+
+  - it: rejects a zero job deadline
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+      internal.dynamicPolicy.activeDeadlineSeconds: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: internal.dynamicPolicy.activeDeadlineSeconds must be a positive integer
+
+  - it: rejects a write suffix that would strip the hostname
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+      global.victoriaMetricsRemotePrometheusWriteUrl: https://api/v1/write
+    asserts:
+      - failedTemplate:
+          errorPattern: 'must be an absolute HTTP\(S\) URL with a hostname'
+
+  - it: rejects a non-HTTP write scheme
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+      global.victoriaMetricsRemotePrometheusWriteUrl: ftp://writer.example/api/v1/write
+    asserts:
+      - failedTemplate:
+          errorPattern: 'must be an absolute HTTP\(S\) URL with a hostname'
+
+  - it: rejects a remote-write endpoint the worker cannot use
+    set:
+      internal.dynamicPolicy.imageTag: fixture-sha
+      global.victoriaMetricsRemotePrometheusWriteUrl: http://writer.example:8480/unsupported
+    asserts:
+      - failedTemplate:
+          errorMessage: global.victoriaMetricsRemotePrometheusWriteUrl must end in /api/v1/write for Dynamic Policy

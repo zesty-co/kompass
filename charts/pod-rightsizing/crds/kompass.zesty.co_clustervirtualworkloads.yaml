@@ -148,6 +148,7 @@ spec:
                 description: |-
                   Type specifies the workload type represented by this VirtualWorkload
                   (for example, "Job", "ScaledJob", "SparkApplication").
+                maxLength: 63
                 type: string
             required:
             - priority
@@ -157,6 +158,8 @@ spec:
             description: VirtualWorkloadStatus represents the current observed state
               of a Virtual Workload.
             type: object
+        required:
+        - spec
         type: object
     served: true
     storage: true

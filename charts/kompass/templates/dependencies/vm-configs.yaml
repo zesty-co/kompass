@@ -1,9 +1,13 @@
+{{- $alertNamespace := .Release.Namespace -}}
+{{- with .Subcharts.victoriaMetricsAlert -}}
+  {{- $alertNamespace = include "vm.namespace" (dict "helm" . "appKey" "server") -}}
+{{- end -}}
 {{- if .Values.victoriaMetricsAgent.enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: kompass-vmagent-scrape-configs
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "vm.namespace" .Subcharts.victoriaMetricsAgent }}
 data:
   kompass-scrape-config.yml: |
     # For container CPU and memory metrics
@@ -229,30 +233,35 @@ data:
     - job_name: 'vmetrics'
       scrape_interval: {{ include "kompass.scrapeInterval" . }}
       static_configs:
-        - targets: ['{{ .Values.victoriaMetrics.server.fullnameOverride }}.{{ .Release.Namespace }}:8428']
+        - targets: ['{{ .Values.victoriaMetrics.server.fullnameOverride }}.{{ include "vm.namespace" (dict "helm" .Subcharts.victoriaMetrics "appKey" "server") }}:8428']
     {{- end }}
     
     {{- if .Values.victoriaMetricsCluster.enabled }}
+    {{- $clusterNamespace := include "vm.namespace" .Subcharts.victoriaMetricsCluster }}
     - job_name: 'vmselect'
       scrape_interval: {{ include "kompass.scrapeInterval" . }}
       static_configs:
-        - targets: ['http://{{ .Values.victoriaMetricsCluster.vmselect.fullnameOverride }}.{{ .Release.Namespace }}:8481']
+        - targets: ['http://{{ .Values.victoriaMetricsCluster.vmselect.fullnameOverride }}.{{ $clusterNamespace }}:8481']
     - job_name: 'vminsert'
       scrape_interval: {{ include "kompass.scrapeInterval" . }}
       static_configs:
-        - targets: ['http://{{ .Values.victoriaMetricsCluster.vminsert.fullnameOverride }}.{{ .Release.Namespace }}:8480']
+        - targets: ['http://{{ .Values.victoriaMetricsCluster.vminsert.fullnameOverride }}.{{ $clusterNamespace }}:8480']
     - job_name: 'vmstorage'
       scrape_interval: {{ include "kompass.scrapeInterval" . }}
       static_configs:
-        - targets: ['http://{{ .Values.victoriaMetricsCluster.vmstorage.fullnameOverride }}.{{ .Release.Namespace }}:8482']
+        - targets: ['http://{{ .Values.victoriaMetricsCluster.vmstorage.fullnameOverride }}.{{ $clusterNamespace }}:8482']
     {{- end }}
 
-    {{- if .Values.victoriaMetricsAuth.enabled }}
+    {{- if and .Values.victoriaMetricsAuth.enabled (.Values.victoriaMetricsAuth.service).enabled }}
+    {{- $authService := include "kompass.victoria-metrics.auth.service" . | fromYaml }}
     # for collecting VM metrics
     - job_name: 'vmauth'
       scrape_interval: {{ include "kompass.scrapeInterval" . }}
+      {{- if eq $authService.scheme "https" }}
+      scheme: https
+      {{- end }}
       static_configs:
-        - targets: ['{{ .Values.victoriaMetricsAuth.fullnameOverride }}.{{ .Release.Namespace }}:8427']
+        - targets: ['{{ $authService.name }}.{{ $authService.namespace }}:{{ $authService.port }}']
     {{- end }}
     
     # For pod and node metrics
@@ -327,6 +336,10 @@ data:
           regex: '(actiontaker_.*)'
           action: keep
 
+    {{- if .Values.rightsizing.gpu.enabled }}
+    {{- include "kompass.gpuScrapeJobs" . | nindent 4 }}
+    {{- end }}
+
     #  vmagent's own metrics
     - job_name: 'vmagent'
       scrape_interval: {{ include "kompass.scrapeInterval" . }}
@@ -334,28 +347,34 @@ data:
         - targets:
             - 'localhost:8429'
     
+    {{- if .Values.victoriaMetricsAlert.enabled }}
     # vmalert metrics
     - job_name: 'vmalert'
       scrape_interval: {{ include "kompass.scrapeInterval" . }}
       static_configs:
-        - targets: ['http://{{ printf "%s-server" .Values.victoriaMetricsAlert.fullnameOverride }}.{{ .Release.Namespace }}:{{ .Values.victoriaMetricsAlert.server.service.servicePort | default 8880 }}']
+        - targets: ['http://{{ printf "%s-server" .Values.victoriaMetricsAlert.fullnameOverride }}.{{ $alertNamespace }}:{{ .Values.victoriaMetricsAlert.server.service.servicePort | default 8880 }}']
+    {{- end }}
+{{- end }}
+{{- if .Values.victoriaMetricsAlert.enabled }}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: kompass-vm-custom-recording-rules
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ $alertNamespace }}
   labels:
     {{- include "kompass.labels" . | nindent 4 }}
 data:
   custom-rules.yaml: |
 {{ tpl (.Files.Get "files/custom-vm-recording-rules.yaml") . | indent 4 }}
+{{- end }}
+{{- if .Values.victoriaMetricsAgent.enabled }}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: kompass-vmagent-main-config
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "vm.namespace" .Subcharts.victoriaMetricsAgent }}
 data:
   scrape.yml: |
     global:

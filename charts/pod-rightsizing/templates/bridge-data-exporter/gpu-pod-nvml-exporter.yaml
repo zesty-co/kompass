@@ -1,4 +1,4 @@
-{{- if and .Values.gpuMetrics .Values.gpuMetrics.enabled }}
+{{- if eq (include "pod-rightsizing.gpuMetrics.enabled" .) "true" }}
 {{- $name := printf "%s-gpu-pod-nvml-exporter" (include "name" .) | trunc 63 | trimSuffix "-" }}
 {{- $defaultPodSecurityContext := dict "runAsNonRoot" true "seccompProfile" (dict "type" "RuntimeDefault") }}
 {{- $componentPodSecurityContext := mergeOverwrite $defaultPodSecurityContext (deepCopy (default (dict) .Values.gpuMetrics.podSecurityContext)) }}

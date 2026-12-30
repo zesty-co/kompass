@@ -6,13 +6,19 @@ templates:
   - templates/hooks/pre-upgrade-create-crds-configmap.yaml
   - templates/hooks/pre-upgrade-apply-crds.yaml
 tests:
-  - it: renders pre-upgrade CRD ConfigMap with all seven expected payload keys
+  - it: ships the established CRDs in the hook ConfigMap
     template: templates/hooks/pre-upgrade-create-crds-configmap.yaml
     values:
       - ../render/fixtures/enabled-values.yaml
     asserts:
       - isKind:
           of: ConfigMap
+      - matchRegex:
+          path: data["kompass.zesty.co_workloadproperties.yaml"]
+          pattern: 'name: workloadproperties\.kompass\.zesty\.co'
+      - matchRegex:
+          path: data["kompass.zesty.co_clusterworkloadproperties.yaml"]
+          pattern: 'name: clusterworkloadproperties\.kompass\.zesty\.co'
       - exists:
           path: data["kompass.zesty.co_clustervirtualworkloads.yaml"]
       - exists:
@@ -28,7 +34,32 @@ tests:
       - exists:
           path: data["rightsizing.kompass.zesty.co_initialvalues.yaml"]
 
-  - it: renders pre-upgrade apply hook command with waits for all CRDs
+  - it: grants the CRD hook only the permissions required for the nine bundled CRDs
+    template: templates/hooks/pre-upgrade-apply-crds.yaml
+    values:
+      - ../render/fixtures/enabled-values.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [apiextensions.k8s.io]
+              resources: [customresourcedefinitions]
+              verbs: [get, create, patch, list, watch]
+              resourceNames:
+                - workloadproperties.kompass.zesty.co
+                - clusterworkloadproperties.kompass.zesty.co
+                - virtualworkloads.kompass.zesty.co
+                - clustervirtualworkloads.kompass.zesty.co
+                - actions.rightsizing.kompass.zesty.co
+                - clusteractions.rightsizing.kompass.zesty.co
+                - policies.rightsizing.kompass.zesty.co
+                - policies.horizontalscaling.kompass.zesty.co
+                - initialvalues.rightsizing.kompass.zesty.co
+
+  - it: reads the CRDs from a required ConfigMap volume without querying the ConfigMap API
     template: templates/hooks/pre-upgrade-apply-crds.yaml
     values:
       - ../render/fixtures/enabled-values.yaml
@@ -36,6 +67,36 @@ tests:
       path: kind
       value: Job
     asserts:
+      - equal:
+          path: spec.template.spec.volumes[0].configMap.name
+          value: ci-pre-upgrade-crds
+      - notEqual:
+          path: spec.template.spec.volumes[0].configMap.optional
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[0].mountPath
+          value: /mnt/crds
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'kubectl[^\n]*\bconfigmaps?\b'
+
+  - it: waits for all nine CRDs to become Established in one invocation
+    template: templates/hooks/pre-upgrade-apply-crds.yaml
+    values:
+      - ../render/fixtures/enabled-values.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'kubectl wait --for=condition=Established --timeout=120s([ \t]+(\\\n[ \t]*)?crd/[a-z.]+){9}\s'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: crd/workloadproperties\.kompass\.zesty\.co
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: crd/clusterworkloadproperties\.kompass\.zesty\.co
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: crd/virtualworkloads\.kompass\.zesty\.co

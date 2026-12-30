@@ -41,3 +41,18 @@ tests:
       - matchRegex:
           path: data["rightsizing.yaml"]
           pattern: 'kompass_container_jvm_memory_minus_heap_usage_max'
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'interval: 30s'
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'kompass_container_gpu_memory_usage_max'
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'kompass_container_gpu_non_kv_memory_max'
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'kompass_container_gpu_kv_usage_max'
+      - notMatchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'kompass_container_gpu_(memory_usage_max|non_kv_memory_max|kv_usage_max)\s*\{'

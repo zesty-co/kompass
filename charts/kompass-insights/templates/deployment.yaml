@@ -148,7 +148,7 @@ spec:
       {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
-        - image: "{{ include "zesty-k8s.imageRepository" (dict "repository" .Values.image.repository "registry" .Values.global.zestyImageRegistry) }}:{{ include "zesty-k8s.version" . }}"
+        - image: {{ include "zesty-k8s.image" (dict "root" . "image" .Values.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           name: "{{ include "zesty-k8s.name" . }}"
           ports:
@@ -197,6 +197,8 @@ spec:
             - configMapRef:
                 name: "{{ include "zesty-k8s.configmap" . }}"
           env:
+            - name: BRIDGE_OMIT_POD_ENV
+              value: {{ and (kindIs "bool" .Values.reductPodEnvFromSpec) .Values.reductPodEnvFromSpec | quote }}
             - name: MANAGER_ENABLED
               value: "true"
             - name: NAMESPACE

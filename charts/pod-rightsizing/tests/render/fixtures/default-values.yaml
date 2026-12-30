@@ -5,5 +5,4 @@ global:
     - Group: apps
       Version: v1
       Kind: Deployment
-      Alias: deployment
   additionalSupportedKinds: []

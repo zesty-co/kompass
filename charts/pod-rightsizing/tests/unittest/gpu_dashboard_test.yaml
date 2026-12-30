@@ -1,0 +1,28 @@
+suite: GPUDashboardProvisioning
+release:
+  name: ci
+  namespace: zesty-system
+templates:
+  - templates/config/dashboards-configmaps.yaml
+  - templates/config/custom-recording-rules.yaml
+tests:
+  - it: provisions the GPU dashboard alongside existing dashboards
+    template: templates/config/dashboards-configmaps.yaml
+    asserts:
+      - equal:
+          path: metadata.labels.grafana_dashboard
+          value: "1"
+      - matchRegex:
+          path: data["gpu-dashboard.json"]
+          pattern: '"uid": "kompass-gpu-optimization"'
+      - exists:
+          path: data["workloads-table.json"]
+      - exists:
+          path: data["jvm-dashboard.json"]
+  - it: provisions GPU sizing rules without a dashboard audit rule
+    template: templates/config/custom-recording-rules.yaml
+    asserts:
+      - notExists:
+          path: data["gpu-dashboard.yaml"]
+      - exists:
+          path: data["gpu.yaml"]

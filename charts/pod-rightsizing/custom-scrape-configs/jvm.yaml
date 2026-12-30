@@ -21,46 +21,9 @@
 {{- range $index, $scrapeConfig := $scrapeConfigs }}
 {{- $labelKeys := keys ($scrapeConfig.labels | default dict) | sortAlpha }}
 {{- $annotationKeys := keys ($scrapeConfig.annotations | default dict) | sortAlpha }}
-{{- if not (or $labelKeys $annotationKeys) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d] must define labels or annotations" $index | fail }}
-{{- end }}
 {{- $namespaces := $scrapeConfig.namespaces | default list }}
 {{- $namespacesToExclude := $scrapeConfig.namespacesToExclude | default list }}
-{{- if and (hasKey $scrapeConfig "namespaces") (empty $scrapeConfig.namespaces) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].namespaces cannot be empty" $index | fail }}
-{{- end }}
-{{- if and (hasKey $scrapeConfig "namespaces") (not (kindIs "slice" $scrapeConfig.namespaces)) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].namespaces must be a list" $index | fail }}
-{{- end }}
-{{- if and (hasKey $scrapeConfig "namespacesToExclude") (empty $scrapeConfig.namespacesToExclude) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].namespacesToExclude cannot be empty" $index | fail }}
-{{- end }}
-{{- if and (hasKey $scrapeConfig "namespacesToExclude") (not (kindIs "slice" $scrapeConfig.namespacesToExclude)) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].namespacesToExclude must be a list" $index | fail }}
-{{- end }}
-{{- if and $namespaces $namespacesToExclude }}
-{{- printf "jvmMetrics.scrapeConfigs[%d] cannot set both namespaces and namespacesToExclude" $index | fail }}
-{{- end }}
-{{- if and (hasKey $scrapeConfig "scrapeInterval") (empty $scrapeConfig.scrapeInterval) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].scrapeInterval cannot be empty" $index | fail }}
-{{- end }}
-{{- if and (hasKey $scrapeConfig "path") (empty $scrapeConfig.path) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].path cannot be empty" $index | fail }}
-{{- end }}
-{{- if hasKey $scrapeConfig "scheme" }}
-{{- if empty $scrapeConfig.scheme }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].scheme cannot be empty" $index | fail }}
-{{- else if not (or (eq $scrapeConfig.scheme "http") (eq $scrapeConfig.scheme "https")) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].scheme must be either http or https" $index | fail }}
-{{- end }}
-{{- end }}
 {{- $tlsConfig := $scrapeConfig.tlsConfig | default dict }}
-{{- if and (hasKey $scrapeConfig "tlsConfig") (not (kindIs "map" $scrapeConfig.tlsConfig)) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].tlsConfig must be a map" $index | fail }}
-{{- end }}
-{{- if and (hasKey $tlsConfig "insecureSkipVerify") (not (kindIs "bool" $tlsConfig.insecureSkipVerify)) }}
-{{- printf "jvmMetrics.scrapeConfigs[%d].tlsConfig.insecureSkipVerify must be a boolean" $index | fail }}
-{{- end }}
 {{- $excludedNamespacePatterns := list }}
 {{- range $namespacesToExclude }}
 {{- $excludedNamespacePatterns = append $excludedNamespacePatterns (regexQuoteMeta (toString .)) }}

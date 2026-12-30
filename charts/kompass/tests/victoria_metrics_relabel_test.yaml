@@ -1,0 +1,81 @@
+suite: Dynamic Policy recommendation bucketing
+templates:
+  - templates/validations.yaml
+  - charts/victoriaMetrics/templates/relabel-configmap.yaml
+  - charts/victoriaMetrics/templates/server.yaml
+  - charts/victoriaMetricsCluster/templates/relabel-configmap.yaml
+  - charts/victoriaMetricsCluster/templates/vminsert-server.yaml
+
+tests:
+  - it: loads the recommendation bucket rule on the single-node server by default
+    asserts:
+      - equal:
+          path: metadata.name
+          value: &singleConfig kompass-victoria-metrics-relabelconfig
+        template: charts/victoriaMetrics/templates/relabel-configmap.yaml
+      - equal: &bucketRule
+          path: data["relabel.yml"]
+          value: |
+            - action: hashmod
+              if: kompass_dynamic_policy_recommendation{resource_id!=""}
+              modulus: 256
+              source_labels:
+              - resource_id
+              target_label: recommendation_bucket
+        template: charts/victoriaMetrics/templates/relabel-configmap.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: relabelings-assets
+            configMap:
+              name: *singleConfig
+        template: charts/victoriaMetrics/templates/server.yaml
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "vmsingle")].volumeMounts
+          content:
+            name: relabelings-assets
+            mountPath: /relabelconfig
+        template: charts/victoriaMetrics/templates/server.yaml
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "vmsingle")].args
+          content: --relabelConfig=/relabelconfig/relabel.yml
+        template: charts/victoriaMetrics/templates/server.yaml
+
+  - it: loads the recommendation bucket rule on vminsert by default in cluster mode
+    set: &cluster
+      victoriaMetrics.enabled: false
+      victoriaMetricsCluster.enabled: true
+      victoriaMetricsAuth.useSingle: false
+    asserts:
+      - equal:
+          path: metadata.name
+          value: &clusterConfig kompass-victoria-metrics-cluster-vminsert-relabelconfig
+        template: charts/victoriaMetricsCluster/templates/relabel-configmap.yaml
+      - equal: *bucketRule
+        template: charts/victoriaMetricsCluster/templates/relabel-configmap.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: relabelconfig
+            configMap:
+              name: *clusterConfig
+        template: charts/victoriaMetricsCluster/templates/vminsert-server.yaml
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "vminsert")].volumeMounts
+          content:
+            name: relabelconfig
+            mountPath: /relabelconfig
+        template: charts/victoriaMetricsCluster/templates/vminsert-server.yaml
+      - contains:
+          path: spec.template.spec.containers[?(@.name == "vminsert")].args
+          content: --relabelConfig=/relabelconfig/relabel.yml
+        template: charts/victoriaMetricsCluster/templates/vminsert-server.yaml
+
+  - it: rejects a conflicting vminsert relabel path and explains how to supply custom rules
+    template: templates/validations.yaml
+    set:
+      <<: *cluster
+      victoriaMetricsCluster.vminsert.extraArgs.relabelConfig: /custom/rules.yml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'victoriaMetricsCluster\.vminsert\.extraArgs\.relabelConfig.*victoriaMetricsCluster\.vminsert\.relabel\.configMap'

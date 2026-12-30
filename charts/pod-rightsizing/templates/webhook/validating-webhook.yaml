@@ -106,3 +106,41 @@ webhooks:
     resources:
     - initialvalues
   sideEffects: NoneOnDryRun
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: {{ include "kompass-webhook-svc.name" . }}
+      namespace: {{ .Release.Namespace }}
+      path: /validate-kompass-zesty-co-v1alpha1-workloadproperties
+  failurePolicy: Fail
+  name: vworkloadproperties-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - kompass.zesty.co
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - workloadproperties
+  sideEffects: NoneOnDryRun
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: {{ include "kompass-webhook-svc.name" . }}
+      namespace: {{ .Release.Namespace }}
+      path: /validate-kompass-zesty-co-v1alpha1-clusterworkloadproperties
+  failurePolicy: Fail
+  name: vclusterworkloadproperties-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - kompass.zesty.co
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - clusterworkloadproperties
+  sideEffects: NoneOnDryRun

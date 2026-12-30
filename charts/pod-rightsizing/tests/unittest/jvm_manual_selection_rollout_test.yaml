@@ -5,6 +5,7 @@ release:
 templates:
   - templates/action-taker/action-taker.yaml
   - templates/config/pilotConfigmap.yaml
+  - templates/action-taker/role.yaml
 tests:
   - it: omits the manual selection checksum when JVM rightsizing is disabled
     template: templates/action-taker/action-taker.yaml

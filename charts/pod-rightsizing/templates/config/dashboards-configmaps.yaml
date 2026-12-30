@@ -16,3 +16,5 @@ data:
 {{ .Files.Get "dashboards/audit-log-dashboard.json" | indent 4 }}
   jvm-dashboard.json: |-
 {{ .Files.Get "dashboards/jvm-dashboard.json" | indent 4 }}
+  gpu-dashboard.json: |-
+{{ .Files.Get "dashboards/gpu-dashboard.json" | indent 4 }}

@@ -1,0 +1,25 @@
+{{- if or (index .Values "kai-scheduler").enabled (index .Values "gpu-fractioning").enabled (index .Values "gpu-operator").enabled }}
+Managed GPU dependencies belong to the {{ .Release.Name }} Helm release.
+Kompass records configuration ownership and cleans it before removing controllers.
+Driver and node readiness can take longer than Helm installation.
+
+Check readiness:
+  kubectl get gpufractioningconfig default -o yaml
+  kubectl get nodes -l nvidia.com/gpu.present=true
+  kubectl get clusterpolicy cluster-policy -o yaml
+
+Fractional workloads use schedulerName: kai-scheduler and a KAI queue label.
+{{- if and (index .Values "kai-scheduler").enabled (index .Values "kai-scheduler").defaultQueue.createDefaultQueue }}
+Default queues are reconciled on install and upgrade.
+{{- end }}
+
+Existing host drivers remain host-managed. Review docs/gpu-fractioning.md for
+CRD prerequisites when enabling this stack on an existing Kompass release,
+external component reuse, and ownership-aware uninstall.
+
+Before uninstall, scale down or migrate GPU consumers. Use hooks:
+  helm uninstall {{ .Release.Name }} -n {{ .Release.Namespace }} --timeout 10m
+Shared CRDs and namespaces are retained.
+{{- else }}
+All GPU dependencies are externally managed. Kompass skips GPU lifecycle hooks.
+{{- end }}

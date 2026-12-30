@@ -113,5 +113,28 @@ tests:
           path: rules
           content:
             apiGroups: [rightsizing.kompass.zesty.co]
-            resources: [actions, clusteractions]
+            resources: [actions, clusteractions, initialvalues]
             verbs: [list, watch]
+
+  - it: exports activation timestamps for namespaced and cluster Actions
+    template: charts/kubeStateMetrics/templates/crs-configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'cr_kind: Action[\s\S]*- activeSince[\s\S]*name: action_rightsizing_active_since_timestamp_seconds[\s\S]*cr_kind: ClusterAction[\s\S]*- activeSince[\s\S]*name: action_rightsizing_active_since_timestamp_seconds'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'name: action_condition'
+
+  - it: exports only the original GPU memory request per container and preserves missing values
+    template: charts/kubeStateMetrics/templates/crs-configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'kind: InitialValues[\s\S]*labelFromKey: container[\s\S]*- vramRequest[\s\S]*name: initial_gpu_memory_request_bytes'
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: 'name: initial_gpu_devices'
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: 'nilIsZero: true'

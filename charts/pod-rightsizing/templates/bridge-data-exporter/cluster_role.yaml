@@ -1,4 +1,4 @@
-{{- if and .Values.gpuMetrics .Values.gpuMetrics.enabled }}
+{{- if eq (include "pod-rightsizing.gpuMetrics.enabled" .) "true" }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

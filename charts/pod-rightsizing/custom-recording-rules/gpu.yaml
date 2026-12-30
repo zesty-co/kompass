@@ -1,0 +1,197 @@
+{{- define "pod-rightsizing.vllmKVCapacity" }}
+            # Pair vLLM metadata and cache configuration from the same endpoint and time.
+            v_endpoint(x)=resolve_container(label_replace(x, "engine_index", "$1", "exported_engine", "(.+)")),
+            v_cache_metric=vllm:cache_config_info{namespace!="", pod!="", instance!="", exported_engine!="", num_gpu_blocks!="", block_size!=""},
+            v_cache_raw=v_endpoint(latest_raw(v_cache_metric)),
+            v_cache=v_cache_raw and on (namespace, pod, container, instance, engine_index) (count by (namespace, pod, container, instance, engine_index) (v_cache_raw) == 1),
+            v_metrics=kompass_vllm_kv_bytes_per_token{namespace!="", pod!="", instance!="", exported_engine!="", model_id!=""},
+            v_meta_raw=v_endpoint(latest_raw(v_metrics)),
+            v_meta_time=max by (namespace, pod, container, instance, engine_index, model_id, served_model_name) (v_endpoint(timestamp(v_metrics))) and on (namespace, pod, container, instance, engine_index) (count by (namespace, pod, container, instance, engine_index) (v_meta_raw) == 1) and on (namespace, pod, container, instance, engine_index, model_id, served_model_name) v_meta_raw,
+            v_cache_time=max by (namespace, pod, container, instance, engine_index) (v_endpoint(timestamp(v_cache_metric))),
+            v_meta_current=v_meta_raw and on (namespace, pod, container, instance, engine_index) (v_meta_time == on (namespace, pod, container, instance, engine_index) v_cache_time),
+            v_bytes=v_endpoint(positive(v_metrics == floor(v_metrics))) and v_meta_current,
+            v_valid=label_match(label_match(v_cache, "num_gpu_blocks", "[+]?0*[1-9][0-9]*"), "block_size", "[+]?0*[1-9][0-9]*"),
+            v_tokens=label_value(((v_valid > -Inf) < +Inf), "num_gpu_blocks") * label_value(v_valid, "block_size"),
+            v_capacity=positive(v_tokens * on (namespace, pod, container, instance, engine_index, cache_dtype) group_left (model_id, served_model_name) v_bytes),
+{{- end -}}
+# GPU usage histories begin at rule enablement. Each rule expands its own complete
+# per-Pod calculation; none reads another GPU rule at the current timestamp.
+# vLLM kv_cache_usage_perc is source-declared 0..1 despite its metric suffix.
+# Same-endpoint timestamp checks retain sample/config association; fractioning
+# scrapes are independent and do not need the inference endpoint timestamp.
+# DCGM fallback requires explicit non-sharing discovery evidence and direct owner
+# attribution; valid Pod fractioning takes precedence without a node-level veto.
+# Select the latest source observation before conflict counting so retained old
+# config labelsets cannot veto a coherent current sample; tied conflicts stay out.
+groups:
+  - name: gpu-rightsizing
+    interval: 30s
+    rules:
+      - record: kompass_container_gpu_memory_usage_max
+        expr: |
+          WITH (
+            # Deduplicate fractioning observations per device before summing per container.
+            fraction_usage=gpu_fractioning_gpu_memory_used_bytes{exported_namespace!="", exported_pod!="", pod_uuid!="", gpu_uuid!=""},
+            fractioned=sum by (namespace, pod, container) (
+              max by (namespace, pod, container, pod_uuid, gpu_uuid) (
+                label_replace(
+                  label_replace(fraction_usage, "pod", "$1", "exported_pod", "(.+)"),
+                  "namespace", "$1", "exported_namespace", "(.+)")
+              )
+            ),
+            # Associate a Pod/container with one workload identity.
+            owner_raw=max by (namespace, pod, container, resource_id, workload_name, workload_kind, created_by_name, created_by_kind) (kompass_pod_info{status="running", gpuWorkload="true", namespace!="", pod!="", container!=""}),
+            owner=owner_raw and on (namespace, pod, container) (count by (namespace, pod, container) (owner_raw) == 1),
+            nonnegative(x)=(x >= 0) < +Inf,
+            resolve_container(x)=label_match(x, "container", ".+") or (label_match(x, "container", "") * on (namespace, pod) group_left (container) (max by (namespace, pod, container) (owner) and on (namespace, pod) (count by (namespace, pod) (max by (namespace, pod, container) (owner)) == 1))),
+            # Use DCGM only for a uniquely owned, unshared whole GPU.
+            dcgm_device={UUID!=""},
+            dcgm_mib=DCGM_FI_DEV_FB_USED{dcgm_device},
+            dcgm_bytes=DCGM_FI_DEV_FB_USED_BYTES{dcgm_device},
+            # Compare raw timestamps across both formats before converting units.
+            newest=max by (instance, UUID) (timestamp({dcgm_device, __name__=~"DCGM_FI_DEV_FB_USED(_BYTES)?"}) keep_metric_names),
+            current(x)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),
+            dcgm_latest=(current(dcgm_bytes) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) current(dcgm_mib),
+            dcgm_current=label_replace(label_replace(dcgm_latest, "namespace", "$1", "exported_namespace", "(.+)"), "pod", "$1", "exported_pod", "(.+)"),
+            dcgm_owners=max by (UUID, namespace, pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID) (dcgm_current),
+            dcgm_unique=dcgm_current and on (UUID) (count by (UUID) (dcgm_owners) == 1),
+            dcgm_full=dcgm_unique unless (label_match(dcgm_unique, "GPU_I_ID", ".+") or label_match(dcgm_unique, "GPU_I_PROFILE", ".+") or label_match(dcgm_unique, "GPU_CI_ID", ".+") or label_match(dcgm_unique, "UUID", "MIG-.*")),
+            dcgm_exclusive=label_match(dcgm_full, "nvidia_gpu_sharing_strategy", "none") unless on (UUID) (dcgm_current unless label_match(dcgm_current, "nvidia_gpu_sharing_strategy", "none")),
+            dcgm_application=dcgm_exclusive unless label_match(dcgm_exclusive, "namespace", "kai-resource-reservation"),
+            dcgm_direct=label_match(label_match(label_match(dcgm_application, "namespace", ".+"), "pod", ".+"), "container", ".+"),
+            # Fractioning accounts for this device even when DCGM names a different container.
+            dcgm_fallback=dcgm_direct unless on (UUID) label_replace(nonnegative(fraction_usage), "UUID", "$1", "gpu_uuid", "(.+)"),
+            dcgm_gpu=nonnegative(sum by (namespace, pod, container) (max by (namespace, pod, container, UUID) (nonnegative(dcgm_fallback))) * 1048576),
+            # Prefer fractioning usage; fall back to attributable DCGM usage.
+            fractioned_gpu=resolve_container(nonnegative(fractioned)) and on (namespace, pod, container) owner,
+            gpu=fractioned_gpu or on (namespace, pod, container) dcgm_gpu,
+            gpu_owner=gpu * on (namespace, pod, container) group_left (resource_id, workload_name, workload_kind, created_by_name, created_by_kind) owner
+          )
+          # Calculate each replica first, then record the workload maximum.
+          max by (namespace, resource_id, container, workload_name, workload_kind, created_by_name, created_by_kind) (gpu_owner)
+
+      - record: kompass_container_gpu_non_kv_memory_max
+        expr: |
+          WITH (
+            # Build per-container GPU usage before subtracting the engine cache capacity.
+            fraction_usage=gpu_fractioning_gpu_memory_used_bytes{exported_namespace!="", exported_pod!="", pod_uuid!="", gpu_uuid!=""},
+            fractioned=sum by (namespace, pod, container) (
+              max by (namespace, pod, container, pod_uuid, gpu_uuid) (
+                label_replace(label_replace(fraction_usage, "pod", "$1", "exported_pod", "(.+)"), "namespace", "$1", "exported_namespace", "(.+)")
+              )
+            ),
+            owner_raw=max by (namespace, pod, container, resource_id, workload_name, workload_kind, created_by_name, created_by_kind) (kompass_pod_info{status="running", gpuWorkload="true", namespace!="", pod!="", container!=""}),
+            owner=owner_raw and on (namespace, pod, container) (count by (namespace, pod, container) (owner_raw) == 1),
+            positive(x)=(x > 0) < +Inf,
+            nonnegative(x)=(x >= 0) < +Inf,
+            unique_container(x)=x and on (namespace, pod, container) (count by (namespace, pod, container) (x) == 1),
+            latest_raw(x)=x and (timestamp(x) == on (namespace, pod, container, instance, exported_engine) group_left () max by (namespace, pod, container, instance, exported_engine) (timestamp(x))),
+            resolve_container(x)=label_match(x, "container", ".+") or (label_match(x, "container", "") * on (namespace, pod) group_left (container) (max by (namespace, pod, container) (owner) and on (namespace, pod) (count by (namespace, pod) (max by (namespace, pod, container) (owner)) == 1))),
+            dcgm_device={UUID!=""},
+            dcgm_mib=DCGM_FI_DEV_FB_USED{dcgm_device},
+            dcgm_bytes=DCGM_FI_DEV_FB_USED_BYTES{dcgm_device},
+            # Compare raw timestamps across both formats before converting units.
+            newest=max by (instance, UUID) (timestamp({dcgm_device, __name__=~"DCGM_FI_DEV_FB_USED(_BYTES)?"}) keep_metric_names),
+            current(x)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),
+            dcgm_latest=(current(dcgm_bytes) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) current(dcgm_mib),
+            dcgm_current=label_replace(label_replace(dcgm_latest, "namespace", "$1", "exported_namespace", "(.+)"), "pod", "$1", "exported_pod", "(.+)"),
+            dcgm_owners=max by (UUID, namespace, pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID) (dcgm_current),
+            dcgm_unique=dcgm_current and on (UUID) (count by (UUID) (dcgm_owners) == 1),
+            dcgm_full=dcgm_unique unless (label_match(dcgm_unique, "GPU_I_ID", ".+") or label_match(dcgm_unique, "GPU_I_PROFILE", ".+") or label_match(dcgm_unique, "GPU_CI_ID", ".+") or label_match(dcgm_unique, "UUID", "MIG-.*")),
+            dcgm_exclusive=label_match(dcgm_full, "nvidia_gpu_sharing_strategy", "none") unless on (UUID) (dcgm_current unless label_match(dcgm_current, "nvidia_gpu_sharing_strategy", "none")),
+            dcgm_application=dcgm_exclusive unless label_match(dcgm_exclusive, "namespace", "kai-resource-reservation"),
+            dcgm_direct=label_match(label_match(label_match(dcgm_application, "namespace", ".+"), "pod", ".+"), "container", ".+"),
+            # Fractioning accounts for this device even when DCGM names a different container.
+            dcgm_fallback=dcgm_direct unless on (UUID) label_replace(nonnegative(fraction_usage), "UUID", "$1", "gpu_uuid", "(.+)"),
+            dcgm_gpu=nonnegative(sum by (namespace, pod, container) (max by (namespace, pod, container, UUID) (nonnegative(dcgm_fallback))) * 1048576),
+            fractioned_gpu=resolve_container(nonnegative(fractioned)) and on (namespace, pod, container) owner,
+            gpu=fractioned_gpu or on (namespace, pod, container) dcgm_gpu,
+{{ template "pod-rightsizing.vllmKVCapacity" . }}
+            v_capacity_by_pod=max by (namespace, pod, container) (v_capacity) and on (namespace, pod, container) (count by (namespace, pod, container) (v_capacity) == 1),
+            # Non-KV memory is observed GPU usage minus the allocated KV capacity.
+            v_n=(gpu - on (namespace, pod, container) v_capacity_by_pod) >= 0,
+            # Read SGLang pool and configuration from the same engine observation.
+            s_pool=unique_container(resolve_container(latest_raw(sglang:kv_cache_memory_usage_gb{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_pool_time=max by (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (resolve_container(timestamp(sglang:kv_cache_memory_usage_gb{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_x=positive(s_pool) * 1073741824,
+            s_floor=floor(s_x),
+            s_capacity_bytes=s_floor + (s_x - s_floor > bool 0.5) + ((s_x - s_floor == bool 0.5) * (s_floor % 2)),
+            s_capacity=unique_container(resolve_container(latest_raw(sglang:max_total_num_tokens{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_capacity_time=max by (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (resolve_container(timestamp(sglang:max_total_num_tokens{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_context=unique_container(resolve_container(latest_raw(sglang:context_len{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_context_time=max by (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (resolve_container(timestamp(sglang:context_len{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_page=unique_container(resolve_container(latest_raw(sglang:page_size{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_page_time=max by (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (resolve_container(timestamp(sglang:page_size{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_capacity_current=positive(s_capacity) and on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (s_capacity_time == on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) s_pool_time),
+            s_context_current=positive(s_context) and on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (s_context_time == on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) s_pool_time),
+            s_page_current=positive(s_page) and on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (s_page_time == on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) s_pool_time),
+            # Only use pool capacity paired with valid token, context, and page values.
+            s_capacity_valid=s_capacity_bytes and on (namespace, pod, container, instance, model_name) (s_capacity_current > 0) and on (namespace, pod, container, instance, model_name) (s_context_current > 0) and on (namespace, pod, container, instance, model_name) (s_page_current > 0) and on (namespace, pod, container, instance, model_name) (s_capacity_current % s_page_current == 0),
+            s_capacity_bytes_unique=max by (namespace, pod, container) (s_capacity_valid) and on (namespace, pod, container) (count by (namespace, pod, container) (s_capacity_valid) == 1),
+            s_n=(gpu - on (namespace, pod, container) s_capacity_bytes_unique) >= 0,
+            n=(v_n or s_n) * on (namespace, pod, container) group_left (resource_id, workload_name, workload_kind, created_by_name, created_by_kind) owner
+          )
+          # Take the maximum across replicas after calculating each non-KV value.
+          max by (namespace, resource_id, container, workload_name, workload_kind, created_by_name, created_by_kind) (n)
+
+      - record: kompass_container_gpu_kv_usage_max
+        expr: |
+          WITH (
+            # Map each observed GPU container to one workload before aggregating replicas.
+            owner_raw=max by (namespace, pod, container, resource_id, workload_name, workload_kind, created_by_name, created_by_kind) (kompass_pod_info{status="running", gpuWorkload="true", namespace!="", pod!="", container!=""}),
+            owner=owner_raw and on (namespace, pod, container) (count by (namespace, pod, container) (owner_raw) == 1),
+            positive(x)=(x > 0) < +Inf,
+            unique_container(x)=x and on (namespace, pod, container) (count by (namespace, pod, container) (x) == 1),
+            latest_raw(x)=x and (timestamp(x) == on (namespace, pod, container, instance, exported_engine) group_left () max by (namespace, pod, container, instance, exported_engine) (timestamp(x))),
+            resolve_container(x)=label_match(x, "container", ".+") or (label_match(x, "container", "") * on (namespace, pod) group_left (container) (max by (namespace, pod, container) (owner) and on (namespace, pod) (count by (namespace, pod) (max by (namespace, pod, container) (owner)) == 1))),
+{{ template "pod-rightsizing.vllmKVCapacity" . }}
+            # Match usage to the served alias, or the loaded model ID when no alias is configured.
+            served(x)=label_replace(label_replace(x, "model_name", "$1", "model_id", "(.+)"), "model_name", "$1", "served_model_name", "(.+)"),
+            usage_metric=vllm:kv_cache_usage_perc{namespace!="", pod!="", instance!="", exported_engine!="", model_name!=""},
+            v_usage=resolve_container(label_replace(latest_raw(usage_metric), "engine_index", "$1", "exported_engine", "(.+)")),
+            v_usage_time=max by (namespace, pod, container, instance, engine_index, model_name) (resolve_container(label_replace(timestamp(usage_metric), "engine_index", "$1", "exported_engine", "(.+)"))),
+            v_usage_current=v_usage and on (namespace, pod, container, instance, engine_index, model_name) (v_usage_time == on (namespace, pod, container, instance, engine_index, model_name) served(v_meta_time)) and on (namespace, pod, container, instance, engine_index, model_name) (count by (namespace, pod, container, instance, engine_index, model_name) (v_usage) == 1),
+            v_u_raw=((v_usage_current >= 0) <= 1) * on (namespace, pod, container, instance, engine_index, model_name) group_left () served(v_capacity),
+            v_u=unique_container(v_u_raw),
+            # Pair SGLang pool capacity and token usage from the same engine observation.
+            s_pool=unique_container(resolve_container(latest_raw(sglang:kv_cache_memory_usage_gb{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_pool_time=max by (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (resolve_container(timestamp(sglang:kv_cache_memory_usage_gb{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_x=positive(s_pool) * 1073741824,
+            s_floor=floor(s_x),
+            s_c=s_floor + (s_x - s_floor > bool 0.5) + ((s_x - s_floor == bool 0.5) * (s_floor % 2)),
+            s_tokens=unique_container(resolve_container(latest_raw(sglang:kv_used_tokens{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_tokens_time=max by (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (resolve_container(timestamp(sglang:kv_used_tokens{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_capacity=unique_container(resolve_container(latest_raw(sglang:max_total_num_tokens{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_capacity_time=max by (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (resolve_container(timestamp(sglang:max_total_num_tokens{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_context=unique_container(resolve_container(latest_raw(sglang:context_len{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_context_time=max by (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (resolve_container(timestamp(sglang:context_len{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_page=unique_container(resolve_container(latest_raw(sglang:page_size{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_page_time=max by (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (resolve_container(timestamp(sglang:page_size{namespace!="", pod!="", instance!="", model_name!=""}))),
+            s_capacity_current=positive(s_capacity) and on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (s_capacity_time == on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) s_pool_time),
+            s_context_current=positive(s_context) and on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (s_context_time == on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) s_pool_time),
+            s_page_current=positive(s_page) and on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (s_page_time == on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) s_pool_time),
+            s_tokens_current=s_tokens and on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) (s_tokens_time == on (namespace, pod, container, instance, model_name, engine_type, pp_rank, tp_rank, moe_ep_rank) s_pool_time),
+            # Keep nonnegative whole-token usage within the reported token capacity.
+            s_tokens_valid=((s_tokens_current >= 0) == floor(s_tokens_current)) <= on (namespace, pod, container, instance, model_name) s_capacity_current,
+            s_u_raw=(s_tokens_valid * on (namespace, pod, container, instance, model_name) group_left () (s_c / s_capacity_current)) and on (namespace, pod, container, instance, model_name) s_context_current and on (namespace, pod, container, instance, model_name) s_page_current and on (namespace, pod, container, instance, model_name) (s_capacity_current % s_page_current == 0),
+            u=(v_u or s_u_raw) * on (namespace, pod, container) group_left (resource_id, workload_name, workload_kind, created_by_name, created_by_kind) owner
+          )
+          # Record the largest calculated replica demand for each workload/container.
+          max by (namespace, resource_id, container, workload_name, workload_kind, created_by_name, created_by_kind) (u)
+
+      - record: kompass_container_gpu_kv_utilization_max
+        expr: |
+          WITH (
+            # Resolve unnamed engine endpoints only for a sole GPU container;
+            # reject conflicting workload attribution before aggregating replicas.
+            owner_raw=max by (namespace, pod, container, resource_id, workload_name, workload_kind, created_by_name, created_by_kind) (kompass_pod_info{status="running", gpuWorkload="true", namespace!="", pod!="", container!=""}),
+            owner=owner_raw and on (namespace, pod, container) (count by (namespace, pod, container) (owner_raw) == 1),
+            resolve_container(x)=label_match(x, "container", ".+") or (label_match(x, "container", "") * on (namespace, pod) group_left (container) (max by (namespace, pod, container) (owner) and on (namespace, pod) (count by (namespace, pod) (max by (namespace, pod, container) (owner)) == 1))),
+            # Both engines expose utilization as a ratio in [0,1]. Preserve the
+            # per-sample peak; the Action filter queries its lookback Max even
+            # when the sizing policy uses a percentile.
+            usage=resolve_container((vllm:kv_cache_usage_perc{namespace!="", pod!="", instance!=""} >= 0) <= 1) or resolve_container((sglang:token_usage{namespace!="", pod!="", instance!=""} >= 0) <= 1)
+          )
+          max by (namespace, resource_id, container, workload_name, workload_kind, created_by_name, created_by_kind) (
+            usage * on (namespace, pod, container) group_left (resource_id, workload_name, workload_kind, created_by_name, created_by_kind) owner
+          )

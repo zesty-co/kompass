@@ -1,0 +1,167 @@
+suite: Dynamic policy priority upgrade validation
+templates:
+  - templates/validations.yaml
+release:
+  upgrade: true
+# helm-unittest cannot deep-copy integer fields in mocked objects.
+# The Helm CLI acceptance test verifies real int64 priorities through Kubernetes.
+kubernetesProvider:
+  scheme:
+    rightsizing.kompass.zesty.co/v1alpha1/Policy:
+      gvr:
+        group: rightsizing.kompass.zesty.co
+        version: v1alpha1
+        resource: policies
+      namespaced: false
+    horizontalscaling.kompass.zesty.co/v1alpha1/Policy:
+      gvr:
+        group: horizontalscaling.kompass.zesty.co
+        version: v1alpha1
+        resource: policies
+      namespaced: false
+  # Register both list kinds in the mock client, including the otherwise empty kind.
+  objects:
+    - apiVersion: rightsizing.kompass.zesty.co/v1alpha1
+      kind: Policy
+      metadata:
+        name: ordinary
+      spec:
+        priority: "0"
+    - apiVersion: horizontalscaling.kompass.zesty.co/v1alpha1
+      kind: Policy
+      metadata:
+        name: ordinary
+      spec:
+        priority: "0"
+tests:
+  - it: skips lookup when the Policy APIs are absent from discovery
+    kubernetesProvider:
+      objects:
+        - apiVersion: rightsizing.kompass.zesty.co/v1alpha1
+          kind: Policy
+          metadata:
+            name: legacy
+          spec:
+            priority: "9223372036854775807"
+    asserts:
+      - notFailedTemplate: {}
+  - it: rejects rightsizing legacy at priority 9223372036854775807
+    capabilities:
+      apiVersions:
+        - rightsizing.kompass.zesty.co/v1alpha1/Policy
+        - horizontalscaling.kompass.zesty.co/v1alpha1/Policy
+    kubernetesProvider:
+      objects:
+        - apiVersion: rightsizing.kompass.zesty.co/v1alpha1
+          kind: Policy
+          metadata:
+            name: legacy
+          spec:
+            priority: "9223372036854775807"
+    asserts:
+      - failedTemplate:
+          errorMessage: Policy legacy in rightsizing.kompass.zesty.co/v1alpha1 uses priority 9223372036854775807 reserved for dynamic-policy; change its priority and retry the Helm upgrade
+  - it: rejects horizontalscaling legacy at priority 9223372036854775807
+    set:
+      actionTaker.enableWebhooks: true
+    capabilities:
+      apiVersions:
+        - rightsizing.kompass.zesty.co/v1alpha1/Policy
+        - horizontalscaling.kompass.zesty.co/v1alpha1/Policy
+    kubernetesProvider:
+      objects:
+        - apiVersion: horizontalscaling.kompass.zesty.co/v1alpha1
+          kind: Policy
+          metadata:
+            name: legacy
+          spec:
+            priority: "9223372036854775807"
+    asserts:
+      - failedTemplate:
+          errorMessage: Policy legacy in horizontalscaling.kompass.zesty.co/v1alpha1 uses priority 9223372036854775807 reserved for dynamic-policy; change its priority and retry the Helm upgrade
+  - it: accepts rightsizing legacy at priority 9223372036854775806
+    capabilities:
+      apiVersions:
+        - rightsizing.kompass.zesty.co/v1alpha1/Policy
+        - horizontalscaling.kompass.zesty.co/v1alpha1/Policy
+    kubernetesProvider:
+      objects:
+        - apiVersion: rightsizing.kompass.zesty.co/v1alpha1
+          kind: Policy
+          metadata:
+            name: legacy
+          spec:
+            priority: "9223372036854775806"
+    asserts:
+      - notFailedTemplate: {}
+  - it: allows takeover of dynamic-policy at another priority
+    capabilities:
+      apiVersions: [horizontalscaling.kompass.zesty.co/v1alpha1/Policy]
+    kubernetesProvider:
+      objects:
+        - apiVersion: horizontalscaling.kompass.zesty.co/v1alpha1
+          kind: Policy
+          metadata:
+            name: dynamic-policy
+          spec:
+            priority: "10"
+            absoluteMinimumReplicas: "1"
+    asserts:
+      - notFailedTemplate: {}
+  - it: accepts rightsizing dynamic-policy at priority 9223372036854775807
+    capabilities:
+      apiVersions:
+        - rightsizing.kompass.zesty.co/v1alpha1/Policy
+        - horizontalscaling.kompass.zesty.co/v1alpha1/Policy
+    kubernetesProvider:
+      objects:
+        - apiVersion: rightsizing.kompass.zesty.co/v1alpha1
+          kind: Policy
+          metadata:
+            name: dynamic-policy
+          spec:
+            priority: "9223372036854775807"
+            description: Previous release
+            cpu: {}
+            appSelector: {}
+            preferInPlace: false
+            evictPodsInDeferredState: true
+            dataCoveragePercentage: "70"
+            lookbackPeriod: 72h
+            cooldownPeriod: 120m
+    asserts:
+      - notFailedTemplate: {}
+  - it: accepts horizontalscaling dynamic-policy at priority 9223372036854775807
+    capabilities:
+      apiVersions:
+        - rightsizing.kompass.zesty.co/v1alpha1/Policy
+        - horizontalscaling.kompass.zesty.co/v1alpha1/Policy
+    kubernetesProvider:
+      objects:
+        - apiVersion: horizontalscaling.kompass.zesty.co/v1alpha1
+          kind: Policy
+          metadata:
+            name: dynamic-policy
+          spec:
+            priority: "9223372036854775807"
+            absoluteMinimumReplicas: "4"
+            appList: [{name: checkout, namespace: shop, kind: Deployment}]
+    asserts:
+      - notFailedTemplate: {}
+  - it: permits a reserved-priority legacy policy when webhooks are disabled
+    set:
+      actionTaker.enableWebhooks: false
+    capabilities:
+      apiVersions:
+        - rightsizing.kompass.zesty.co/v1alpha1/Policy
+        - horizontalscaling.kompass.zesty.co/v1alpha1/Policy
+    kubernetesProvider:
+      objects:
+        - apiVersion: rightsizing.kompass.zesty.co/v1alpha1
+          kind: Policy
+          metadata:
+            name: legacy
+          spec:
+            priority: "9223372036854775807"
+    asserts:
+      - notFailedTemplate: {}

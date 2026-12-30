@@ -22,11 +22,14 @@ tests:
           path: webhooks[0].rules[0].apiGroups[0]
           value: rightsizing.kompass.zesty.co
       - equal:
-          path: webhooks[0].rules[0].resources[0]
-          value: policies
+          path: webhooks[0].rules[0].resources
+          value: [policies]
       - equal:
           path: webhooks[1].rules[0].apiGroups[0]
           value: horizontalscaling.kompass.zesty.co
+      - equal:
+          path: webhooks[1].rules[0].resources
+          value: [policies]
       - equal:
           path: webhooks[1].sideEffects
           value: NoneOnDryRun
@@ -39,6 +42,60 @@ tests:
       - equal:
           path: webhooks[3].rules[0].resources[0]
           value: clustervirtualworkloads
+
+  - it: protects both properties scopes on CREATE by default
+    template: templates/webhook/validating-webhook.yaml
+    asserts:
+      - equal:
+          path: webhooks[5].clientConfig.service.path
+          value: /validate-kompass-zesty-co-v1alpha1-workloadproperties
+      - equal:
+          path: webhooks[6].clientConfig.service.path
+          value: /validate-kompass-zesty-co-v1alpha1-clusterworkloadproperties
+      - equal:
+          path: webhooks[5].rules
+          value:
+            - apiGroups: [kompass.zesty.co]
+              apiVersions: [v1alpha1]
+              operations: [CREATE]
+              resources: [workloadproperties]
+      - equal:
+          path: webhooks[6].rules
+          value:
+            - apiGroups: [kompass.zesty.co]
+              apiVersions: [v1alpha1]
+              operations: [CREATE]
+              resources: [clusterworkloadproperties]
+      - equal:
+          path: webhooks[5].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[6].failurePolicy
+          value: Fail
+      - equal:
+          path: webhooks[5].sideEffects
+          value: NoneOnDryRun
+      - equal:
+          path: webhooks[6].sideEffects
+          value: NoneOnDryRun
+
+  - it: keeps both properties webhooks registered when Action Taker handlers are disabled
+    template: templates/webhook/validating-webhook.yaml
+    set:
+      actionTaker.enableWebhooks: false
+    asserts:
+      - contains:
+          path: webhooks
+          content:
+            name: vworkloadproperties-v1alpha1.kb.io
+            failurePolicy: Fail
+          any: true
+      - contains:
+          path: webhooks
+          content:
+            name: vclusterworkloadproperties-v1alpha1.kb.io
+            failurePolicy: Fail
+          any: true
 
   - it: renders webhook service when webhooks are enabled
     template: templates/webhook/service.yaml

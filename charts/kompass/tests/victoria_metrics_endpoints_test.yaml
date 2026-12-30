@@ -1,0 +1,653 @@
+suite: VictoriaMetrics client endpoints
+templates:
+  - templates/validations.yaml
+  - templates/dependencies/vm-configs.yaml
+  - templates/dependencies/vmauth-config.yaml
+  - templates/dependencies/grafana.yaml
+  - charts/victoriaMetricsAuth/templates/service.yaml
+  - charts/victoriaMetricsAgent/templates/configmap.yaml
+  - charts/victoriaMetricsAgent/templates/server.yaml
+  - charts/victoriaMetricsAlert/templates/alert-configmap.yaml
+  - charts/victoriaMetricsAlert/templates/alert-server.yaml
+  - charts/kompass-insights/templates/configMap.yaml
+  - charts/rightsizing/templates/config/pilotConfigmap.yaml
+  - charts/rightsizing/templates/action-taker/role.yaml
+  - charts/rightsizing/templates/recommendations-maker/recommendations-maker.yaml
+tests:
+  - it: uses the default VMAuth Service for ingestion, queries and recording rules
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kompass-victoria-metrics-auth
+        template: charts/victoriaMetricsAuth/templates/service.yaml
+      - equal:
+          path: spec.ports[0].port
+          value: 8427
+        template: charts/victoriaMetricsAuth/templates/service.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=http://kompass-victoria-metrics-auth:8427/api/v1/write
+        template: charts/victoriaMetricsAgent/templates/server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --datasource.url=http://kompass-victoria-metrics-auth:8427
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteRead.url=http://kompass-victoria-metrics-auth:8427
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=http://kompass-victoria-metrics-auth:8427
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+
+  - it: explains how to update all stale clients when only the globals change
+    template: templates/validations.yaml
+    set: &alternate
+      global.victoriaMetricsNameOverride: vm-alt
+      global.victoriaMetricsRemoteUrl: http://vm-alt:8427
+      global.victoriaMetricsRemotePrometheusWriteUrl: http://vm-alt:8427/api/v1/write
+    asserts:
+      - failedTemplate:
+          errorPattern: 'victoriaMetricsAgent\.remoteWrite.*global\.victoriaMetricsRemotePrometheusWriteUrl.*victoriaMetricsAlert\.server\.datasource\.url.*remote\.read\.url.*global\.victoriaMetricsRemoteUrl.*remote\.write\.url.*global\.victoriaMetricsRemotePrometheusWriteUrl'
+
+  - it: routes every client and the scrape job to the renamed Service in cluster mode
+    release:
+      namespace: zesty-system
+    set:
+      <<: *alternate
+      victoriaMetrics.enabled: false
+      victoriaMetricsCluster.enabled: true
+      victoriaMetricsAuth.useSingle: false
+      victoriaMetricsAgent.remoteWrite:
+        - url: https://archive.example/api/v1/write
+        - url: http://vm-alt:8427/api/v1/write
+      victoriaMetricsAlert.server.datasource.url: http://vm-alt:8427
+      victoriaMetricsAlert.server.remote.read.url: http://vm-alt:8427
+      victoriaMetricsAlert.server.remote.write.url: http://vm-alt:8427
+    asserts:
+      - equal:
+          path: metadata.name
+          value: vm-alt
+        template: charts/victoriaMetricsAuth/templates/service.yaml
+      - matchRegex:
+          path: data["kompass-scrape-config.yml"]
+          pattern: 'vm-alt\.zesty-system:8427'
+        documentSelector:
+          path: metadata.name
+          value: kompass-vmagent-scrape-configs
+        template: templates/dependencies/vm-configs.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=http://vm-alt:8427/api/v1/write
+        template: charts/victoriaMetricsAgent/templates/server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=https://archive.example/api/v1/write
+        template: charts/victoriaMetricsAgent/templates/server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --datasource.url=http://vm-alt:8427
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteRead.url=http://vm-alt:8427
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=http://vm-alt:8427
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+      - matchRegex:
+          path: data["datasource.yaml"]
+          pattern: 'url: http://vm-alt:8427\b'
+        template: templates/dependencies/grafana.yaml
+      - equal:
+          path: data.VICTORIAMETRICS_URL
+          value: http://vm-alt:8427
+        template: charts/kompass-insights/templates/configMap.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VM_URL
+            value: http://vm-alt:8427
+        template: charts/rightsizing/templates/recommendations-maker/recommendations-maker.yaml
+
+  - it: rejects a Service rename that leaves the global URLs on the old host
+    template: templates/validations.yaml
+    set:
+      global.victoriaMetricsNameOverride: vm-alt
+    asserts:
+      - failedTemplate:
+          errorPattern: 'global\.victoriaMetricsRemoteUrl.*vm-alt:8427'
+
+  - it: rejects an empty Service name before suggesting a URL
+    template: templates/validations.yaml
+    set:
+      global.victoriaMetricsNameOverride: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: 'global\.victoriaMetricsNameOverride must be'
+
+  - it: rejects a conflicting explicit VMAuth name
+    template: templates/validations.yaml
+    set:
+      <<: *alternate
+      victoriaMetricsAuth.fullnameOverride: vm-other
+    asserts:
+      - failedTemplate:
+          errorPattern: 'victoriaMetricsAuth\.fullnameOverride.*global\.victoriaMetricsNameOverride'
+
+  - it: rejects a mismatched global write URL even when vmagent uses it
+    template: templates/validations.yaml
+    set:
+      global.victoriaMetricsRemotePrometheusWriteUrl: http://vm-other:8427/api/v1/write
+      victoriaMetricsAgent.remoteWrite:
+        - url: http://vm-other:8427/api/v1/write
+    asserts:
+      - failedTemplate:
+          errorPattern: 'global\.victoriaMetricsRemotePrometheusWriteUrl.*/api/v1/write'
+
+  - it: accepts the required write URL among comma-separated vmagent destinations
+    set:
+      <<: *alternate
+      victoriaMetricsAgent.extraArgs:
+        remoteWrite.url: http://vm-alt:8427/api/v1/write,https://archive.example/api/v1/write
+      victoriaMetricsAlert.enabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=http://vm-alt:8427/api/v1/write,https://archive.example/api/v1/write
+        template: charts/victoriaMetricsAgent/templates/server.yaml
+
+  - it: accepts a quoted write URL after an archive URL containing escaped quotes and commas
+    template: templates/validations.yaml
+    set:
+      <<: *alternate
+      victoriaMetricsAlert.enabled: false
+      victoriaMetricsAgent.extraArgs:
+        remoteWrite.url: >-
+          "https://archive.example/write?label=\"a,b\"",'http://vm-alt:8427/api/v1/write'
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: rejects a write URL embedded in another destination's quoted or grouped parameters
+    template: templates/validations.yaml
+    set:
+      <<: *alternate
+      victoriaMetricsAlert.enabled: false
+      victoriaMetricsAgent.extraArgs:
+        remoteWrite.url: >-
+          "https://archive.example/write?labels=a,http://vm-alt:8427/api/v1/write,b",https://other.example/write?labels=[a,http://vm-alt:8427/api/v1/write,b]
+    asserts: &missingWriter
+      - failedTemplate:
+          errorPattern: 'victoriaMetricsAgent\.remoteWrite.*global\.victoriaMetricsRemotePrometheusWriteUrl'
+
+  - it: keeps the backslash in a quoted slash escape that vmagent treats literally
+    template: templates/validations.yaml
+    set:
+      <<: *alternate
+      victoriaMetricsAlert.enabled: false
+      victoriaMetricsAgent.extraArgs:
+        remoteWrite.url: '"http://vm-alt:8427/api\/v1/write"'
+    asserts: *missingWriter
+
+  - it: rejects extraArgs that replace matching client values with other destinations
+    template: templates/validations.yaml
+    set:
+      <<: *alternate
+      victoriaMetricsAgent.remoteWrite:
+        - url: http://vm-alt:8427/api/v1/write
+      victoriaMetricsAgent.extraArgs:
+        remoteWrite.url: http://vm-alt:8427/api/v1/write-old,https://archive.example/api/v1/write
+      victoriaMetricsAlert.server.datasource.url: http://vm-alt:8427
+      victoriaMetricsAlert.server.remote.read.url: http://vm-alt:8427
+      victoriaMetricsAlert.server.remote.write.url: http://vm-alt:8427
+      victoriaMetricsAlert.server.extraArgs:
+        remoteRead.url: [http://vm-alt:8427, http://old:8427]
+        remoteWrite.url: http://old:8427
+    asserts:
+      - failedTemplate:
+          errorPattern: 'victoriaMetricsAgent\.remoteWrite.*victoriaMetricsAlert\.server\.remote\.read\.url.*remote\.write\.url.*extraArgs'
+
+  - it: requires qualified URLs when VMAuth moves out of the release namespace
+    template: templates/validations.yaml
+    release:
+      namespace: zesty-system
+    set:
+      global.namespaceOverride: monitoring
+    asserts:
+      - failedTemplate: &qualify
+          errorPattern: 'monitoring.*namespace-qualified.*global\.victoriaMetricsRemoteUrl.*global\.victoriaMetricsRemotePrometheusWriteUrl'
+
+  - it: requires a qualified query URL when only the VMAuth Service moves
+    template: templates/validations.yaml
+    release:
+      namespace: zesty-system
+    set:
+      victoriaMetricsAuth.namespaceOverride: metrics
+      victoriaMetricsAgent.enabled: false
+      victoriaMetricsAlert.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: 'metrics.*namespace-qualified.*global\.victoriaMetricsRemoteUrl'
+
+  - it: mounts VMAuth configuration next to the Service and routes back to the release namespace
+    release:
+      namespace: zesty-system
+    set: &movedAuth
+      <<: *alternate
+      victoriaMetricsAuth.namespaceOverride: monitoring
+      global.victoriaMetricsRemoteUrl: &qualified http://vm-alt.monitoring:8427
+      global.victoriaMetricsRemotePrometheusWriteUrl: &qualifiedWrite http://vm-alt.monitoring:8427/api/v1/write
+      victoriaMetricsAgent.remoteWrite:
+        - url: *qualifiedWrite
+      victoriaMetricsAlert.server.datasource.url: *qualified
+      victoriaMetricsAlert.server.remote.read.url: *qualified
+      victoriaMetricsAlert.server.remote.write.url: *qualified
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+        template: templates/dependencies/vmauth-config.yaml
+      - matchRegex:
+          path: stringData["auth.yml"]
+          pattern: 'http://kompass-victoria-metrics\.zesty-system:8428'
+        template: templates/dependencies/vmauth-config.yaml
+
+  - it: uses the shared cluster Service namespace for VMAuth and scraping
+    release:
+      namespace: zesty-system
+    set: &movedCluster
+      <<: *movedAuth
+      victoriaMetrics.enabled: false
+      victoriaMetricsCluster.enabled: true
+      victoriaMetricsCluster.namespaceOverride: database
+      victoriaMetricsAuth.useSingle: false
+    asserts:
+      - matchRegex:
+          path: stringData["auth.yml"]
+          pattern: '\.database:8481/select/0:0/prometheus'
+        template: templates/dependencies/vmauth-config.yaml
+      - matchRegex:
+          path: stringData["auth.yml"]
+          pattern: '\.database:8480/insert/0:0/prometheus'
+        template: templates/dependencies/vmauth-config.yaml
+      - matchRegex:
+          path: data["kompass-scrape-config.yml"]
+          pattern: 'vmselect\.database:8481[\s\S]*vminsert\.database:8480[\s\S]*vmstorage\.database:8482'
+        documentSelector:
+          path: metadata.name
+          value: kompass-vmagent-scrape-configs
+        template: templates/dependencies/vm-configs.yaml
+
+  - it: rejects a query pod namespace that leaves its Service behind
+    template: templates/validations.yaml
+    set:
+      <<: *movedCluster
+      victoriaMetricsCluster.vmselect.namespaceOverride: readers
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vmselect.*readers.*Service.*database.*victoriaMetricsCluster\.namespaceOverride'
+
+  - it: rejects an ingestion pod namespace that leaves its Service behind
+    template: templates/validations.yaml
+    set:
+      <<: *movedCluster
+      victoriaMetricsCluster.vminsert.namespaceOverride: writers
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vminsert.*writers.*Service.*database.*victoriaMetricsCluster\.namespaceOverride'
+
+  - it: checks vmstorage after the shared component settings are merged
+    template: templates/validations.yaml
+    set:
+      <<: *movedCluster
+      victoriaMetricsCluster.common.namespaceOverride: detached
+      victoriaMetricsCluster.vmselect.namespaceOverride: database
+      victoriaMetricsCluster.vminsert.namespaceOverride: database
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vmstorage.*detached.*Service.*database.*victoriaMetricsCluster\.namespaceOverride'
+
+  - it: checks the vmalert server namespace even when its chart shares the release namespace
+    template: templates/validations.yaml
+    set:
+      victoriaMetricsAlert.server.namespaceOverride: monitoring
+      victoriaMetricsAlert.serviceAccount.create: false
+    asserts:
+      - failedTemplate: *qualify
+
+  - it: rejects moving vmalert away from its chart-managed ServiceAccount
+    template: templates/validations.yaml
+    set:
+      <<: *movedAuth
+      victoriaMetricsAlert.server.namespaceOverride: monitoring
+    asserts:
+      - failedTemplate:
+          errorPattern: 'vmalert.*monitoring.*ServiceAccount.*victoriaMetricsAlert\.namespaceOverride'
+
+  - it: allows a separate server namespace with a user-managed ServiceAccount
+    set:
+      <<: *movedAuth
+      victoriaMetricsAlert.server.namespaceOverride: monitoring
+      victoriaMetricsAlert.serviceAccount.create: false
+      victoriaMetricsAlert.serviceAccount.name: custom-alert
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: custom-alert
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+        documentSelector:
+          path: metadata.name
+          value: kompass-vm-custom-recording-rules
+        template: templates/dependencies/vm-configs.yaml
+
+  - it: checks the namespace of Grafana when it uses the Kompass datasource
+    template: templates/validations.yaml
+    set:
+      grafana.namespaceOverride: monitoring
+    asserts:
+      - failedTemplate: *qualify
+
+  - it: puts the datasource in Grafana's namespace when the sidecar watches its own namespace
+    set: &movedGrafana
+      <<: *movedAuth
+      grafana.namespaceOverride: dashboards
+    asserts: &datasourceInGrafana
+      - equal:
+          path: metadata.namespace
+          value: dashboards
+        template: templates/dependencies/grafana.yaml
+
+  - it: puts the datasource beside Grafana when its namespace is explicitly watched
+    set:
+      <<: *movedGrafana
+      grafana.sidecar.datasources.searchNamespace: dashboards
+    asserts: *datasourceInGrafana
+
+  - it: includes Grafana's namespace when selected by a templated list
+    set:
+      <<: *movedGrafana
+      grafana.sidecar.datasources.searchNamespace: [shared, '{{ .Values.namespaceOverride }}']
+    asserts: *datasourceInGrafana
+
+  - it: keeps the datasource in the release namespace when the sidecar explicitly watches it
+    release:
+      namespace: zesty-system
+    set:
+      <<: *movedGrafana
+      grafana.sidecar.datasources.searchNamespace: zesty-system
+    asserts: &datasourceInRelease
+      - notExists:
+          path: metadata.namespace
+        template: templates/dependencies/grafana.yaml
+
+  - it: keeps the existing datasource location when all namespaces are watched
+    set:
+      <<: *movedGrafana
+      grafana.sidecar.datasources.searchNamespace: ALL
+    asserts: *datasourceInRelease
+
+  - it: rejects a watch that excludes both the release and Grafana namespaces
+    template: templates/dependencies/grafana.yaml
+    release:
+      namespace: zesty-system
+    set:
+      <<: *movedGrafana
+      grafana.sidecar.datasources.searchNamespace: [external, shared]
+    asserts:
+      - failedTemplate:
+          errorPattern: 'grafana\.sidecar\.datasources\.searchNamespace.*zesty-system.*dashboards'
+
+  - it: ignores namespace overrides for disabled clients and an unused Grafana datasource
+    template: templates/validations.yaml
+    set:
+      victoriaMetricsAgent.enabled: false
+      victoriaMetricsAgent.namespaceOverride: monitoring
+      victoriaMetricsAlert.enabled: false
+      victoriaMetricsAlert.server.namespaceOverride: monitoring
+      grafana.deployDataSource: false
+      grafana.namespaceOverride: monitoring
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts the cross-namespace Service DNS name and uses its overridden port for scraping
+    release:
+      namespace: zesty-system
+    set:
+      global.namespaceOverride: monitoring
+      global.victoriaMetricsNameOverride: vm-alt
+      global.victoriaMetricsRemoteUrl: http://vm-alt.monitoring.svc.cluster.local:9456
+      global.victoriaMetricsRemotePrometheusWriteUrl: http://vm-alt.monitoring.svc.cluster.local:9456/api/v1/write
+      victoriaMetricsAuth.fullnameOverride: vm-alt
+      victoriaMetricsAuth.service.portOverrides.http.port: 9456
+      victoriaMetricsAgent.remoteWrite:
+        - url: http://vm-alt.monitoring.svc.cluster.local:9456/api/v1/write
+      victoriaMetricsAlert.server.datasource.url: &altBase http://vm-alt.monitoring.svc.cluster.local:9456
+      victoriaMetricsAlert.server.remote.read.url: *altBase
+      victoriaMetricsAlert.server.remote.write.url: *altBase
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+        template: charts/victoriaMetricsAuth/templates/service.yaml
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+        template: charts/victoriaMetricsAgent/templates/server.yaml
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+        template: templates/dependencies/vm-configs.yaml
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+        template: templates/dependencies/vmauth-config.yaml
+      - equal:
+          path: metadata.namespace
+          value: zesty-system
+        template: charts/rightsizing/templates/recommendations-maker/recommendations-maker.yaml
+      - equal:
+          path: spec.ports[0].port
+          value: 9456
+        template: charts/victoriaMetricsAuth/templates/service.yaml
+      - matchRegex:
+          path: data["kompass-scrape-config.yml"]
+          pattern: 'kompass-victoria-metrics\.monitoring:8428[\s\S]*vm-alt\.monitoring:9456'
+        documentSelector:
+          path: metadata.name
+          value: kompass-vmagent-scrape-configs
+        template: templates/dependencies/vm-configs.yaml
+
+  - it: scrapes the primary TLS listener even when the first listener is HTTP
+    set:
+      victoriaMetricsAuth.http:
+        - name: internal
+          value: ":8427"
+        - name: secure
+          primary: true
+          value: ":9443"
+          tls: true
+          tlsCertFile: /certs/tls.crt
+          tlsKeyFile: /certs/tls.key
+      global.victoriaMetricsRemoteUrl: &secure https://kompass-victoria-metrics-auth:9443
+      global.victoriaMetricsRemotePrometheusWriteUrl: &secureWrite https://kompass-victoria-metrics-auth:9443/api/v1/write
+      victoriaMetricsAgent.remoteWrite:
+        - url: *secureWrite
+      victoriaMetricsAlert.server.datasource.url: *secure
+      victoriaMetricsAlert.server.remote.read.url: *secure
+      victoriaMetricsAlert.server.remote.write.url: *secure
+    asserts:
+      - matchRegex:
+          path: data["kompass-scrape-config.yml"]
+          pattern: "job_name: 'vmauth'\\s+scrape_interval: \\S+\\s+scheme: https\\s+static_configs:\\s+- targets: \\['kompass-victoria-metrics-auth\\.[^:]+:9443'\\]"
+        documentSelector:
+          path: metadata.name
+          value: kompass-vmagent-scrape-configs
+        template: templates/dependencies/vm-configs.yaml
+
+  - it: accepts independent client destinations with the default globals
+    set:
+      victoriaMetricsAgent.remoteWrite:
+        - url: https://ingest.example/api/v1/write
+      victoriaMetricsAlert.server.remote.read.url: https://read.example
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=https://ingest.example/api/v1/write
+        template: charts/victoriaMetricsAgent/templates/server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteRead.url=https://read.example
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+
+  - it: prevents vmagent from retaining the default write destination with external queries
+    template: templates/validations.yaml
+    set:
+      victoriaMetricsAuth.enabled: false
+      victoriaMetricsAlert.enabled: false
+      global.victoriaMetricsRemoteUrl: https://query.example
+    asserts:
+      - failedTemplate:
+          errorPattern: 'global\.victoriaMetricsRemoteUrl.*global\.victoriaMetricsRemotePrometheusWriteUrl'
+
+  - it: sends external queries and recording rule writes to their respective tenant URLs
+    set: &external
+      victoriaMetricsAuth.enabled: false
+      victoriaMetricsAgent.namespaceOverride: monitoring
+      global.victoriaMetricsRemoteUrl: &query https://query.example/select/0/prometheus
+      global.victoriaMetricsRemotePrometheusWriteUrl: &write https://ingest.example/insert/0/prometheus/api/v1/write
+      victoriaMetricsAgent.remoteWrite:
+        - url: *write
+      victoriaMetricsAlert.server.datasource.url: *query
+      victoriaMetricsAlert.server.remote.read.url: *query
+      victoriaMetricsAlert.server.remote.write.url: https://ingest.example/insert/0/prometheus
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=https://ingest.example/insert/0/prometheus/api/v1/write
+        template: charts/victoriaMetricsAgent/templates/server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --datasource.url=https://query.example/select/0/prometheus
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteRead.url=https://query.example/select/0/prometheus
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=https://ingest.example/insert/0/prometheus
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+
+  - it: preserves the tenant query when vmalert appends the write path
+    set: &tenantWrite
+      <<: *external
+      global.victoriaMetricsRemotePrometheusWriteUrl: &tenantURL https://ingest.example/api/v1/write?tenant=42
+      victoriaMetricsAgent.remoteWrite:
+        - url: *tenantURL
+      victoriaMetricsAlert.server.remote.write.url: https://ingest.example?tenant=42
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=https://ingest.example?tenant=42
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+
+  - it: rejects writes to a different tenant on the same host and path
+    template: templates/validations.yaml
+    set:
+      <<: *tenantWrite
+      victoriaMetricsAlert.server.remote.write.url: https://ingest.example?tenant=43
+    asserts:
+      - failedTemplate:
+          errorPattern: 'victoriaMetricsAlert\.server\.remote\.write\.url.*global\.victoriaMetricsRemotePrometheusWriteUrl'
+
+  - it: rejects a short external write hostname shared by vmagent and vmalert in different namespaces
+    template: templates/validations.yaml
+    set:
+      <<: *external
+      global.victoriaMetricsRemotePrometheusWriteUrl: http://ingest:8427/api/v1/write
+      victoriaMetricsAgent.remoteWrite:
+        - url: http://ingest:8427/api/v1/write
+      victoriaMetricsAlert.server.remote.write.url: http://ingest:8427
+    asserts:
+      - failedTemplate: *qualify
+
+  - it: rejects vmalert writes to the query host even when vmagent is disabled
+    template: templates/validations.yaml
+    set:
+      <<: *external
+      victoriaMetricsAgent.enabled: false
+      victoriaMetricsAlert.server.remote.write.url: *query
+    asserts:
+      - failedTemplate:
+          errorPattern: 'victoriaMetricsAlert\.server\.remote\.write\.url.*global\.victoriaMetricsRemotePrometheusWriteUrl.*/api/v1/write'
+
+  - it: rejects an external write URL that vmalert cannot construct
+    template: templates/validations.yaml
+    set:
+      <<: *external
+      global.victoriaMetricsRemotePrometheusWriteUrl: https://ingest.example/receive
+      victoriaMetricsAgent.remoteWrite:
+        - url: https://ingest.example/receive
+    asserts:
+      - failedTemplate:
+          errorPattern: 'global\.victoriaMetricsRemotePrometheusWriteUrl.*end with /api/v1/write'
+
+  - it: accepts full query and custom ingestion paths when vmalert does not append paths
+    set:
+      <<: *external
+      global.victoriaMetricsRemotePrometheusWriteUrl: &receive https://ingest.example/receive
+      victoriaMetricsAgent.remoteWrite:
+        - url: *receive
+      victoriaMetricsAlert.server.remote.write.url: *receive
+      victoriaMetricsAlert.server.datasource.url: &instant https://query.example/select/0/prometheus/api/v1/query
+      victoriaMetricsAlert.server.remote.read.url: *instant
+      victoriaMetricsAlert.server.extraArgs:
+        remoteRead.disablePathAppend: true
+        remoteWrite.disablePathAppend: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --remoteWrite.url=https://ingest.example/receive
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --datasource.url=https://query.example/select/0/prometheus/api/v1/query
+        template: charts/victoriaMetricsAlert/templates/alert-server.yaml
+
+  - it: rejects bare bases for all three URLs when path appending is disabled
+    template: templates/validations.yaml
+    set:
+      <<: *external
+      victoriaMetricsAlert.server.extraArgs:
+        remoteRead.disablePathAppend: true
+        remoteWrite.disablePathAppend: true
+    asserts:
+      - failedTemplate:
+          errorPattern: 'datasource\.url.*/api/v1/query.*remote\.read\.url.*/api/v1/query.*remote\.write\.url.*global\.victoriaMetricsRemotePrometheusWriteUrl'
+
+  - it: applies the type prefix only to datasource queries and uses the final boolean flag
+    template: templates/validations.yaml
+    set:
+      <<: *external
+      victoriaMetricsAlert.server.datasource.url: https://query.example/select/0
+      victoriaMetricsAlert.server.extraArgs:
+        datasource.appendTypePrefix: true
+        remoteRead.disablePathAppend: [true, false]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: skips disabled clients when using an external query endpoint
+    template: templates/validations.yaml
+    set:
+      kompass-insights.internal.dynamicPolicy.imageTag: ""
+      victoriaMetricsAuth.enabled: false
+      victoriaMetricsAgent.enabled: false
+      victoriaMetricsAlert.enabled: false
+      global.victoriaMetricsRemoteUrl: https://query.example
+    asserts:
+      - notFailedTemplate: {}

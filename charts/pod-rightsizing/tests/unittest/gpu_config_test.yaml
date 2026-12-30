@@ -1,0 +1,26 @@
+suite: GPU configuration store
+templates:
+  - templates/config/gpuConfigmap.yaml
+  - templates/config/pilotConfigmap.yaml
+tests:
+  - it: renders the GPU ConfigMap by default even with GPU support disabled
+    template: templates/config/gpuConfigmap.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kompass-rightsizing-gpu-config
+      - equal:
+          path: data["gpuDetector.vllm.images"]
+          value: vllm
+  - it: skips the GPU ConfigMap when the parent chart renders it
+    template: templates/config/gpuConfigmap.yaml
+    set:
+      gpu.externalConfig: true
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: keeps GPU mappings out of the general ConfigMap
+    template: templates/config/pilotConfigmap.yaml
+    asserts:
+      - notExists:
+          path: data["gpu.engineScriptEnv.vllm"]

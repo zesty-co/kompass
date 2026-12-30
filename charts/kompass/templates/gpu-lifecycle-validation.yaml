@@ -1,0 +1,12 @@
+{{- /* A disabled dependency cannot run its own pre-upgrade hook. */ -}}
+{{- if not .Values.rightsizing.gpu.enabled -}}
+{{- $fullName := printf "%s-gpu-lifecycle" .Release.Name -}}
+{{- $name := $fullName -}}
+{{- if gt (len $fullName) 44 -}}
+{{- $name = printf "%s-%s" ($fullName | trunc 35 | trimSuffix "-") ($fullName | sha256sum | trunc 8) -}}
+{{- end -}}
+{{- $inventory := lookup "v1" "ConfigMap" .Release.Namespace $name -}}
+{{- if $inventory -}}
+{{- fail "GPU lifecycle inventory still exists. Uninstall the GPU-enabled Kompass release before setting rightsizing.gpu.enabled=false; disabling the child would bypass its cleanup hooks." -}}
+{{- end -}}
+{{- end -}}

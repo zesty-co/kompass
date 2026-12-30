@@ -1,4 +1,5 @@
-{{- if and .Values.gpuMetrics .Values.gpuMetrics.enabled }}
+{{- if eq (include "pod-rightsizing.gpuMetrics.enabled" .) "true" }}
+{{- if not .Values.gpu.enabled }}
 {{- $dcgmExporter := .Values.gpuMetrics.dcgmExporter | default dict }}
 {{- $podSelector := $dcgmExporter.podSelector | default list }}
 {{- if empty $podSelector }}
@@ -10,6 +11,8 @@
   scrape_timeout: 29s
   kubernetes_sd_configs:
     - role: pod
+      attach_metadata:
+        node: true
   relabel_configs:
     {{- range $index, $selector := $podSelector }}
     {{- $label := required (printf "gpuMetrics.dcgmExporter.podSelector[%d].label is required" $index) $selector.label }}
@@ -24,6 +27,8 @@
     - source_labels: [__meta_kubernetes_pod_phase]
       regex: Running
       action: keep
+    - source_labels: [__meta_kubernetes_node_label_nvidia_com_gpu_sharing_strategy]
+      target_label: nvidia_gpu_sharing_strategy
     - source_labels: [__meta_kubernetes_pod_node_name]
       target_label: node
     - source_labels: [__meta_kubernetes_pod_name]
@@ -31,6 +36,7 @@
     - source_labels: [__meta_kubernetes_namespace]
       target_label: exporter_namespace
 
+{{- end }}
 - job_name: gpu-pod-nvml-exporter
   scrape_interval: 30s
   scrape_timeout: 29s

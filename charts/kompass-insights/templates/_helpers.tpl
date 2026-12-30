@@ -69,6 +69,13 @@ Create a version as used by the chart and image tag.
   {{ default .Chart.AppVersion .Values.image.tag  }}
 {{- end }}
 
+{{- define "zesty-k8s.image" -}}
+{{- $repository := include "zesty-k8s.imageRepository" (dict "repository" .image.repository "registry" .root.Values.global.zestyImageRegistry) -}}
+{{- $ref := printf "%s:%v" $repository (.image.tag | default (include "zesty-k8s.version" .root)) -}}
+{{- $locks := index (.root.Chart.Annotations | default dict) "zesty.co/staging-images" | default "{}" | mustFromJson -}}
+{{- $ref }}{{ with index $locks $ref }}@{{ . }}{{ end -}}
+{{- end -}}
+
 {{/* Resolve the registry without removing an unqualified repository's namespace. */}}
 {{- define "zesty-k8s.imageRepository" -}}
 {{- if .registry -}}

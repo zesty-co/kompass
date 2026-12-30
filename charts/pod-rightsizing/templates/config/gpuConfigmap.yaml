@@ -1,0 +1,9 @@
+{{- if not .Values.gpu.externalConfig }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kompass-rightsizing-gpu-config
+  namespace: {{ .Release.Namespace }}
+data:
+  {{- include "rightsizing.gpuConfig" . | nindent 2 }}
+{{- end }}

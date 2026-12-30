@@ -2,6 +2,46 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "gpu": {
+      "type": "object",
+      "required": ["detector", "recommendation", "engineScriptEnv"],
+      "properties": {
+        "externalConfig": {"type": "boolean"},
+        "detector": {
+          "type": "object",
+          "required": ["vllm", "sglang", "generic"],
+          "additionalProperties": false,
+          "properties": {
+            "vllm": {"$ref": "#/definitions/gpuDetectorMatches"},
+            "sglang": {"$ref": "#/definitions/gpuDetectorMatches"},
+            "generic": {"$ref": "#/definitions/gpuDetectorMatches"}
+          }
+        },
+        "engineScriptEnv": {
+          "type": "object",
+          "required": ["vllm", "sglang", "sglangMemFractionStatic"],
+          "additionalProperties": false,
+          "properties": {
+            "vllm": {"$ref": "#/definitions/gpuEnvName"},
+            "sglang": {"$ref": "#/definitions/gpuEnvName"},
+            "sglangMemFractionStatic": {"$ref": "#/definitions/gpuEnvName"}
+          }
+        },
+        "recommendation": {
+          "type": "object",
+          "required": ["buffer", "increaseMinRelative", "increaseMinAbsolute", "increaseKVUsageThreshold", "decreaseMinRelative", "decreaseMinAbsolute"],
+          "additionalProperties": false,
+          "properties": {
+            "buffer": {"$ref": "#/definitions/gpuNonnegativeNumber"},
+            "increaseMinRelative": {"$ref": "#/definitions/gpuRelativeThreshold"},
+            "increaseMinAbsolute": {"$ref": "#/definitions/gpuMemoryThreshold"},
+            "increaseKVUsageThreshold": {"$ref": "#/definitions/gpuNonnegativeNumber"},
+            "decreaseMinRelative": {"$ref": "#/definitions/gpuRelativeThreshold"},
+            "decreaseMinAbsolute": {"$ref": "#/definitions/gpuMemoryThreshold"}
+          }
+        }
+      }
+    },
     "global": {
       "type": "object",
       "properties": {
@@ -16,46 +56,61 @@
         "supportedKinds": {
           "type": "array",
           "minItems": 1,
-          "items": {"$ref": "#/definitions/builtinSupportedKind"}
+          "items": {"$ref": "#/definitions/workloadPermission"}
         },
         "additionalSupportedKinds": {
           "type": "array",
-          "items": {"$ref": "#/definitions/additionalSupportedKind"}
+          "items": {"$ref": "#/definitions/workloadPermission"}
         }
       },
       "required": ["supportedKindsSecretName", "supportedKinds", "additionalSupportedKinds"]
     }
   },
-  "required": ["global"],
+  "required": ["global", "gpu"],
   "definitions": {
-    "builtinSupportedKind": {
+    "gpuNonnegativeNumber": {
+      "anyOf": [
+        {"type": "number", "minimum": 0},
+        {"type": "string", "pattern": "^\\+?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$"}
+      ]
+    },
+    "gpuRelativeThreshold": {
+      "anyOf": [
+        {"type": "number", "minimum": 0},
+        {"type": "string", "pattern": "^\\+?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([numkMGTPE]|[eE][+-]?[0-9]+)?$"}
+      ]
+    },
+    "gpuMemoryThreshold": {"type": "string", "pattern": "^\\+?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)$"},
+    "gpuEnvName": {
+      "type": "string",
+      "pattern": "^([-._a-zA-Z][-._a-zA-Z0-9]*)?$",
+      "not": {"pattern": "^(\\.{1,2}$|\\.\\.)"}
+    },
+    "gpuDetectorMatches": {
       "type": "object",
-      "required": ["Version", "Kind", "Alias"],
+      "required": ["images", "commands"],
+      "additionalProperties": false,
       "properties": {
-        "Group": {"type": "string"},
-        "Version": {"type": "string", "minLength": 1},
-        "Kind": {"type": "string", "minLength": 1},
-        "Alias": {"type": "string", "minLength": 1},
-        "Resource": {"type": "string", "minLength": 1},
-        "Properties": {
+        "images": {
           "type": "array",
-          "items": {"type": "string", "enum": ["Native", "Standalone", "Virtual", "Builtin"]}
+          "minItems": 1,
+          "items": {"type": "string", "pattern": "[^\\s,]"}
+        },
+        "commands": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "pattern": "[^\\s,]"}
         }
       }
     },
-    "additionalSupportedKind": {
+    "workloadPermission": {
       "type": "object",
-      "required": ["Version", "Kind", "Alias"],
+      "required": ["Version", "Kind"],
       "properties": {
         "Group": {"type": "string"},
         "Version": {"type": "string", "minLength": 1},
         "Kind": {"type": "string", "minLength": 1},
-        "Alias": {"type": "string", "minLength": 1},
-        "Resource": {"type": "string", "minLength": 1},
-        "Properties": {
-          "type": "array",
-          "items": {"type": "string", "enum": ["Virtual", "Standalone"]}
-        }
+        "Resource": {"type": "string", "minLength": 1}
       }
     }
   }

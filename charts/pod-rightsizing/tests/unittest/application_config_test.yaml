@@ -4,38 +4,49 @@ release:
   namespace: zesty-system
 templates:
   - templates/config/pilotConfigmap.yaml
+  - templates/action-taker/role.yaml
   - templates/config/jvmConfigmap.yaml
   - templates/action-taker/action-taker.yaml
   - templates/recommendations-maker/recommendations-maker.yaml
 tests:
-  - it: defaults Action Taker to cluster read scope
+  - it: annotates both Pod templates with the RBAC checksum
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/rbac"]
+          pattern: "^[a-f0-9]{64}$"
+        template: templates/action-taker/action-taker.yaml
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/rbac"]
+          pattern: "^[a-f0-9]{64}$"
+        template: templates/recommendations-maker/recommendations-maker.yaml
+  - it: does not pass an owner traversal read scope to Action Taker
     template: templates/action-taker/action-taker.yaml
     asserts:
-      - contains:
+      - notContains:
           path: spec.template.spec.containers[1].args
           content: --read-scope=cluster
-  - it: defaults Recommendation Maker to cluster read scope
+  - it: does not pass an owner traversal read scope to Recommendation Maker
     template: templates/recommendations-maker/recommendations-maker.yaml
     asserts:
-      - contains:
+      - notExists:
           path: spec.template.spec.containers[0].args
-          content: --read-scope=cluster
-  - it: propagates supportedKinds read scope to Action Taker
+  - it: keeps supportedKinds as an RBAC setting for Action Taker
     template: templates/action-taker/action-taker.yaml
     set:
       global.readScope: supportedKinds
     asserts:
-      - contains:
+      - notContains:
           path: spec.template.spec.containers[1].args
           content: --read-scope=supportedKinds
-  - it: propagates supportedKinds read scope to Recommendation Maker
+  - it: keeps supportedKinds as an RBAC setting for Recommendation Maker
     template: templates/recommendations-maker/recommendations-maker.yaml
     set:
       global.readScope: supportedKinds
+      recommendationsMaker.image.args: ["--no-timers"]
     asserts:
-      - contains:
+      - equal:
           path: spec.template.spec.containers[0].args
-          content: --read-scope=supportedKinds
+          value: ["--no-timers"]
   - it: creates the dedicated JVM base only when JVM rightsizing is enabled
     template: templates/config/jvmConfigmap.yaml
     set:

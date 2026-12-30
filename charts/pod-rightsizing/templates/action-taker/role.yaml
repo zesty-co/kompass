@@ -124,7 +124,9 @@ rules:
   - kompass.zesty.co
   resources:
   - clustervirtualworkloads
+  - clusterworkloadproperties
   - virtualworkloads
+  - workloadproperties
   verbs:
   - create
   - delete
@@ -144,7 +146,9 @@ rules:
   - kompass.zesty.co
   resources:
   - clustervirtualworkloads/status
+  - clusterworkloadproperties/status
   - virtualworkloads/status
+  - workloadproperties/status
   verbs:
   - get
   - patch
