@@ -11,7 +11,7 @@ dependencies:
   - name: kompass-gpu
     alias: gpu
     condition: rightsizing.gpu.enabled
-    repository: "<placeholder>"
+    repository: "https://zesty-co.github.io/kompass"
     version: 0.1.0
   - name: kompass-insights
     condition: kompass-insights.enabled
