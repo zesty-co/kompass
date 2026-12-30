@@ -14,7 +14,7 @@ jobs:
     name: Helm Lint
     runs-on: ubuntu-latest
     env:
-      CHARTS: "kompass kompass-pod-placement kompass-insights pod-rightsizing"
+      CHARTS: "kompass kompass-gpu kompass-pod-placement kompass-insights pod-rightsizing"
 
     steps:
       - name: checkout
@@ -100,6 +100,7 @@ jobs:
           # Validate rightsizing only through the umbrella, including child-only changes.
           helm lint .ci-charts/kompass --set rightsizing.enabled=false
           helm lint .ci-charts/kompass --set rightsizing.enabled=true
+          helm lint .ci-charts/kompass --set rightsizing.enabled=true --set rightsizing.gpu.enabled=true
           for chart in $CHARTS; do
             [[ "$chart" != kompass && "$chart" != pod-rightsizing ]] || continue
             chart_key="${chart//-/_}_changed"

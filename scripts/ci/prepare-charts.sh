@@ -26,7 +26,7 @@ trap 'exit 130' 2
 trap 'exit 143' 15
 
 cp "$workspace/kompass/Chart.yaml" "$temporary/Chart.yaml"
-for child in kompass-insights kompass-pod-placement pod-rightsizing; do
+for child in kompass-gpu kompass-insights kompass-pod-placement pod-rightsizing; do
   # Before the first rightsizing promotion, its existing remote dependency still works.
   [ -f "$workspace/$child/Chart.yaml" ] || continue
   CHILD="$child" yq eval -e '.name == strenv(CHILD)' "$workspace/$child/Chart.yaml" >/dev/null
@@ -60,5 +60,11 @@ for chart_file in "$workspace/"*/Chart.yaml; do
   [ "${chart_path##*/}" != kompass ] || continue
   helm dependency update "$chart_path" --skip-refresh
 done
+
+# Wrap the upstream GPU templates before Helm packages them into Kompass.
+if [ -f "$workspace/kompass-gpu/files/lifecycle.py" ]; then
+  python3 "$script_dir/prepare-gpu-lifecycle.py" "$workspace/kompass-gpu"
+fi
+
 helm dependency update "$workspace/kompass" --skip-refresh
 # cleanup restores the original public Chart.yaml while retaining built dependencies.
