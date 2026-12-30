@@ -3,6 +3,81 @@ entries:
   kompass:
   - apiVersion: v2
     appVersion: 1.16.0
+    created: "2026-12-30T15:27:22.911916909Z"
+    dependencies:
+    - alias: gpu
+      condition: rightsizing.gpu.enabled
+      name: kompass-gpu
+      repository: https://zesty-co.github.io/kompass
+      version: 0.1.0
+    - condition: kompass-insights.enabled
+      name: kompass-insights
+      repository: https://zesty-co.github.io/kompass
+      version: 2.3.38
+    - name: kompass-pod-placement
+      repository: https://zesty-co.github.io/kompass
+      version: 0.1.31
+    - alias: rightsizing
+      name: pod-rightsizing
+      repository: https://zesty-co.github.io/kompass
+      version: v0.11.0
+    - alias: disk
+      condition: disk.enabled
+      name: kompass-storage
+      repository: https://zesty-co.github.io/zesty-helm
+      version: 1.7.4
+    - alias: victoriaMetrics
+      condition: victoriaMetrics.enabled
+      name: victoria-metrics-single
+      repository: https://victoriametrics.github.io/helm-charts
+      version: 0.51.0
+    - alias: victoriaMetricsCluster
+      condition: victoriaMetricsCluster.enabled
+      name: victoria-metrics-cluster
+      repository: https://victoriametrics.github.io/helm-charts
+      version: 0.55.0
+    - alias: victoriaMetricsAgent
+      condition: victoriaMetricsAgent.enabled
+      name: victoria-metrics-agent
+      repository: https://victoriametrics.github.io/helm-charts
+      version: 0.54.0
+    - alias: victoriaMetricsAlert
+      condition: victoriaMetricsAlert.enabled
+      name: victoria-metrics-alert
+      repository: https://victoriametrics.github.io/helm-charts
+      version: 0.53.0
+    - alias: victoriaMetricsAuth
+      condition: victoriaMetricsAuth.enabled
+      name: victoria-metrics-auth
+      repository: https://victoriametrics.github.io/helm-charts
+      version: 0.46.0
+    - alias: kubeStateMetrics
+      condition: kubeStateMetrics.enabled
+      name: kube-state-metrics
+      repository: https://prometheus-community.github.io/helm-charts
+      version: 9.2.0
+    - condition: cert-manager.enabled
+      name: cert-manager
+      repository: https://charts.jetstack.io
+      version: 1.21.3
+    - condition: grafana.enabled
+      name: grafana
+      repository: https://grafana-community.github.io/helm-charts
+      version: 15.7.1
+    - condition: metrics-server.enabled
+      name: metrics-server
+      repository: https://kubernetes-sigs.github.io/metrics-server/
+      version: 3.14.0
+    description: Zesty Kompass Helm Charts
+    digest: 3bf44555996785765dd2485a6f3c3409b938c5aca16171cc3102e74d73ee41d4
+    icon: https://zesty.co/wp-content/uploads/2024/05/favicon-150x150.png
+    name: kompass
+    type: application
+    urls:
+    - https://github.com/zesty-co/kompass/releases/download/kompass-0.7.0/kompass-0.7.0.tgz
+    version: 0.7.0
+  - apiVersion: v2
+    appVersion: 1.16.0
     created: "2026-12-07T11:22:44.831034411Z"
     dependencies:
     - condition: kompass-insights.enabled
@@ -13582,7 +13657,48 @@ entries:
     urls:
     - https://github.com/zesty-co/kompass/releases/download/kompass-0.1.1/kompass-0.1.1.tgz
     version: 0.1.1
+  kompass-gpu:
+  - apiVersion: v2
+    appVersion: 0.1.0
+    created: "2026-12-30T15:27:23.093600576Z"
+    dependencies:
+    - condition: kai-scheduler.enabled
+      name: kai-scheduler
+      repository: oci://ghcr.io/kai-scheduler/kai-scheduler
+      version: v0.19.0
+    - condition: gpu-fractioning.enabled
+      name: gpu-fractioning
+      repository: oci://ghcr.io/kai-scheduler
+      version: v0.1.8
+    - condition: gpu-operator.enabled
+      name: gpu-operator
+      repository: oci://nvcr.io/nvidia/cloud-native-charts
+      version: v26.7.1
+    description: Remote KAI NvFractions dependencies for the Kompass release
+    digest: 2f89e388eee1f7ec6a07ee104d05ca66e97a7619b6cb5d3fe55d9024264d1b0c
+    kubeVersion: '>=1.28.0-0'
+    name: kompass-gpu
+    type: application
+    urls:
+    - https://github.com/zesty-co/kompass/releases/download/kompass-gpu-0.1.0/kompass-gpu-0.1.0.tgz
+    version: 0.1.0
   kompass-insights:
+  - apiVersion: v2
+    appVersion: v1.170.0
+    created: "2026-12-30T15:27:23.257830766Z"
+    dependencies:
+    - alias: admission
+      condition: admission.enabled
+      name: kompass-admission-controller
+      repository: https://zesty-co.github.io/kompass-admission-controller
+      version: 0.1.20
+    description: Kompass Insights for Kubernetes
+    digest: 774a2b3493438fd04944602c7c1e16927f54d877b4ca06ce778eb09161bb7bde
+    name: kompass-insights
+    type: application
+    urls:
+    - https://github.com/zesty-co/kompass/releases/download/kompass-insights-2.3.38/kompass-insights-2.3.38.tgz
+    version: 2.3.38
   - apiVersion: v2
     appVersion: v1.169.5
     created: "2026-12-07T11:22:45.200798878Z"
@@ -14366,6 +14482,16 @@ entries:
   kompass-pod-placement:
   - apiVersion: v2
     appVersion: v0.6.2
+    created: "2026-12-30T15:27:23.421315946Z"
+    description: Zesty Kompass Pod Placement for Kubernetes
+    digest: 5b25d3a3db98d40ef3f77886f59b72ac49c808c0702b7cae8762cdd7a24bd00b
+    name: kompass-pod-placement
+    type: application
+    urls:
+    - https://github.com/zesty-co/kompass/releases/download/kompass-pod-placement-0.1.31/kompass-pod-placement-0.1.31.tgz
+    version: 0.1.31
+  - apiVersion: v2
+    appVersion: v0.6.2
     created: "2026-12-07T11:22:45.461457628Z"
     description: Zesty Kompass Pod Placement for Kubernetes
     digest: cfae5157eca74b126a250618b3c67083453ddd643c9b885d3973dea57f1398d1
@@ -14616,6 +14742,16 @@ entries:
     version: 0.1.0
   pod-rightsizing:
   - apiVersion: v2
+    appVersion: v0.11.0
+    created: "2026-12-30T15:27:23.596331691Z"
+    description: A Helm chart for Kubernetes
+    digest: fd524cda16032068b17c90af0a9c5080fc4a72309599005898f7539cb6efa65c
+    name: pod-rightsizing
+    type: application
+    urls:
+    - https://github.com/zesty-co/kompass/releases/download/pod-rightsizing-v0.11.0/pod-rightsizing-v0.11.0.tgz
+    version: v0.11.0
+  - apiVersion: v2
     appVersion: v0.10.1
     created: "2026-11-25T12:34:35.902490261Z"
     description: A Helm chart for Kubernetes
@@ -14695,4 +14831,4 @@ entries:
     urls:
     - https://github.com/zesty-co/kompass/releases/download/pod-rightsizing-v0.9.1/pod-rightsizing-v0.9.1.tgz
     version: v0.9.1
-generated: "2026-12-07T11:22:45.462115698Z"
+generated: "2026-12-30T15:27:23.596982012Z"
