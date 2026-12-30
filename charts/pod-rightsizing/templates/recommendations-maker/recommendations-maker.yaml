@@ -3,6 +3,7 @@
 {{- $recommendationsMakerPodLabels := include "pod-rightsizing.podTemplateLabels" (dict "root" . "componentValues" .Values.recommendationsMaker) | fromYaml }}
 {{- $recommendationsMakerPodAnnotations := include "pod-rightsizing.podTemplateAnnotations" (dict "root" . "componentValues" .Values.recommendationsMaker) | fromYaml }}
 {{- $recommendationsMakerPodAnnotations = mergeOverwrite (deepCopy $recommendationsMakerPodAnnotations) (dict "checksum/pilot-config" (include (print $.Template.BasePath "/config/pilotConfigmap.yaml") . | sha256sum)) }}
+{{- $_ := set $recommendationsMakerPodAnnotations "checksum/rbac" (include (print $.Template.BasePath "/action-taker/role.yaml") . | sha256sum) }}
 {{- $recommendationsMakerWorkloadLabels := include "pod-rightsizing.workloadLabels" (dict "root" . "componentValues" .Values.recommendationsMaker) | fromYaml }}
 {{- $recommendationsMakerAffinity := include "pod-rightsizing.affinity" (dict "root" . "componentValues" .Values.recommendationsMaker) | fromYaml }}
 {{- $recommendationsMakerImagePullSecrets := include "pod-rightsizing.imagePullSecrets" (dict "root" . "componentValues" .Values.recommendationsMaker) | fromYamlArray }}
@@ -68,11 +69,10 @@ spec:
         - name: {{ .Values.recommendationsMaker.name }}
           image: {{ .Values.registry }}{{ .Values.recommendationsMaker.image.name }}:{{ .Values.recommendationsMaker.image.tag  | default .Chart.AppVersion }}
           imagePullPolicy: {{ .Values.imagePullPolicy | default "Always" }}
+          {{- with .Values.recommendationsMaker.image.args }}
           args:
-            - --read-scope={{ .Values.global.readScope | default "cluster" }}
-            {{- with .Values.recommendationsMaker.image.args }}
             {{- toYaml . | nindent 12 }}
-            {{- end }}
+          {{- end }}
           env:
             - name: CM_NAME
               value: {{ include "kompass-pod-rightsizing-config.name" . }}
@@ -118,8 +118,6 @@ spec:
                   key: CLUSTER_ID
             - name: RIGHTSIZING_SECRET_NAME
               value: {{ .Values.secret }}
-            - name: SUPPORTED_KINDS_SECRET_NAME
-              value: {{ .Values.global.supportedKindsSecretName | quote }}
             - name: JVM_RIGHTSIZING_ENABLED
               value: {{ .Values.jvmRightsizingEnabled | default false | quote }}
             {{- if and .Values.global.cxLogging .Values.global.cxLogging.enabled }}

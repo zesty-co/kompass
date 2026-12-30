@@ -1,0 +1,131 @@
+suite: Umbrella Dynamic Policy worker
+templates:
+  - charts/kompass-insights/templates/dynamic-policy/worker.yaml
+  - templates/dependencies/vmauth-config.yaml
+  - templates/validations.yaml
+release:
+  namespace: policy-fixture
+tests:
+  - it: omits worker resources until a release tag is set
+    set:
+      kompass-insights.internal.dynamicPolicy.imageTag: ""
+    templates:
+      - charts/kompass-insights/templates/dynamic-policy/worker.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: preserves the configured schedule and image digest
+    templates:
+      - charts/kompass-insights/templates/dynamic-policy/worker.yaml
+    set:
+      kompass-insights.internal.dynamicPolicy.repository: registry.example/zesty-k8s/kompass-dynamic-policy
+      kompass-insights.internal.dynamicPolicy.imageTag: "fixture@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      kompass-insights.internal.dynamicPolicy.schedule: "* * * * *"
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: spec.schedule
+          value: "* * * * *"
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: registry.example/zesty-k8s/kompass-dynamic-policy:fixture@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+  - it: rejects a stale write destination when only Dynamic Policy writes externally
+    template: templates/validations.yaml
+    set:
+      kompass-insights.internal.dynamicPolicy.imageTag: release-fixture
+      victoriaMetricsAuth.enabled: false
+      victoriaMetricsAgent.enabled: false
+      victoriaMetricsAlert.enabled: false
+      global.victoriaMetricsRemoteUrl: https://query.example
+    asserts:
+      - failedTemplate:
+          errorPattern: override both
+
+  - it: requires the worker to write to the renamed VMAuth Service
+    template: templates/validations.yaml
+    set:
+      kompass-insights.internal.dynamicPolicy.imageTag: release-fixture
+      victoriaMetricsAgent.enabled: false
+      victoriaMetricsAlert.enabled: false
+      global.victoriaMetricsNameOverride: renamed
+      global.victoriaMetricsRemoteUrl: http://renamed:8427
+    asserts:
+      - failedTemplate:
+          errorPattern: Set global.victoriaMetricsRemotePrometheusWriteUrl
+
+  - it: passes the release image pin and shared metrics and registry settings into the Insights child
+    template: charts/kompass-insights/templates/dynamic-policy/worker.yaml
+    set:
+      kompass-insights.internal.dynamicPolicy.imageTag: release-fixture
+      kompass-insights.internal.dynamicPolicy.batchSize: 12
+      kompass-insights.internal.dynamicPolicy.workerCount: 1
+      global.zestyImageRegistry: mirror.example:5000
+      victoriaMetricsAuth.enabled: false
+      victoriaMetricsAgent.enabled: false
+      victoriaMetricsAlert.enabled: false
+      global.victoriaMetricsRemoteUrl: https://query.example
+      global.victoriaMetricsRemotePrometheusWriteUrl: https://ingest.example/insert/0/prometheus/api/v1/write/
+      global.imagePullSecrets: [{name: umbrella-auth}]
+    documentSelector:
+      path: kind
+      value: CronJob
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: policy-fixture
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.imagePullSecrets
+          value: [{name: umbrella-auth}]
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].image
+          value: mirror.example:5000/zesty-k8s/kompass-dynamic-policy:release-fixture
+      - equal:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[1]
+          value: {name: VICTORIAMETRICS_URL, value: "https://query.example"}
+
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content: {name: VICTORIAMETRICS_WRITE_URL, value: "https://ingest.example/insert/0/prometheus"}
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name == "BATCH_SIZE")]
+      - notExists:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env[?(@.name == "WORKER_COUNT")]
+
+  - it: routes Prometheus remote write to single-node VictoriaMetrics
+    set:
+      kompass-insights.internal.dynamicPolicy.imageTag: fixture-sha
+    asserts:
+      - contains: &workerDestination
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content: {name: VICTORIAMETRICS_WRITE_URL, value: "http://kompass-victoria-metrics-auth:8427"}
+        template: charts/kompass-insights/templates/dynamic-policy/worker.yaml
+        documentSelector: &cronJob
+          path: kind
+          value: CronJob
+      - matchRegex:
+          path: stringData["auth.yml"]
+          pattern: '/api/v1/write"\s+url_prefix:\s+- http://kompass-victoria-metrics:8428'
+        template: templates/dependencies/vmauth-config.yaml
+
+  - it: routes Prometheus remote write to vminsert and leaves the read catch-all on vmselect
+    set:
+      kompass-insights.internal.dynamicPolicy.imageTag: fixture-sha
+      victoriaMetrics.enabled: false
+      victoriaMetricsCluster.enabled: true
+      victoriaMetricsAuth.useSingle: false
+    asserts:
+      - contains: *workerDestination
+        template: charts/kompass-insights/templates/dynamic-policy/worker.yaml
+        documentSelector: *cronJob
+      - matchRegex:
+          path: stringData["auth.yml"]
+          pattern: '/api/v1/write"\s+url_prefix:\s+- http://kompass-victoria-metrics-cluster-vminsert:8480/insert/0:0/prometheus'
+        template: templates/dependencies/vmauth-config.yaml
+      - matchRegex:
+          path: stringData["auth.yml"]
+          pattern: '- "\.\*"\s+url_prefix:\s+- http://kompass-victoria-metrics-cluster-vmselect:8481/select/0:0/prometheus'
+        template: templates/dependencies/vmauth-config.yaml

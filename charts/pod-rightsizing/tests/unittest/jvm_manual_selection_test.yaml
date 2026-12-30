@@ -114,7 +114,7 @@ tests:
           pattern: 'regex: "\(true;2\)"'
         template: templates/config/custom-scrape.yaml
 
-  - it: stringifies non-null namespace scalars identically and preserves null entries
+  - it: preserves quoted namespace names for vmagent and Action Taker
     set:
       jvmRightsizingEnabled: true
       jvmMetrics:
@@ -123,13 +123,13 @@ tests:
           - labels:
               app: api
             namespaces:
-              - 7
-              - true
+              - "7"
+              - "true"
           - annotations:
               scrape: "yes"
             namespacesToExclude:
-              - 9
-              - false
+              - "9"
+              - "false"
     asserts:
       - equal:
           path: data.jvmManualSelectionRules

@@ -1,0 +1,193 @@
+{{- $policy := (.Values.internal | default dict).dynamicPolicy | default dict -}}
+{{- if $policy.imageTag }}
+{{- if not (trim (required "internal.dynamicPolicy.repository is required" $policy.repository)) -}}
+{{- fail "internal.dynamicPolicy.repository cannot be blank" -}}
+{{- end -}}
+{{- $requests := ($policy.resources | default dict).requests | default dict -}}
+{{- if not (and $requests.cpu $requests.memory) -}}
+{{- fail "internal.dynamicPolicy.resources.requests must include cpu and memory" -}}
+{{- end -}}
+{{- $schedule := $policy.schedule | default "0 * * * *" -}}
+{{- $rightsizingConfigMap := $policy.rightsizingConfigMap | default "kompass-rightsizing-config" -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $policy.activeDeadlineSeconds)) -}}
+{{- fail "internal.dynamicPolicy.activeDeadlineSeconds must be a positive integer" -}}
+{{- end -}}
+{{- $name := "kompass-dynamic-policy" -}}
+{{- $clusterRole := printf "%s.%s" $name .Release.Namespace -}}
+{{- $global := .Values.global -}}
+{{- $image := dict "repository" $policy.repository "tag" (toString $policy.imageTag) -}}
+{{- $labels := dict "app.kubernetes.io/name" $name "app.kubernetes.io/instance" .Release.Name | merge (include "zesty-k8s.requiredLabels" . | fromYaml) -}}
+{{- $security := mergeOverwrite (deepCopy .Values.container.securityContext) ($global.securityContext | default dict) -}}
+{{- $podSecurity := mergeOverwrite (include "zesty-k8s.workload.extractPodSecurityContext" (dict "context" $security) | fromYaml) (deepCopy .Values.securityContext) ($global.podSecurityContext | default dict) -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ $rightsizingConfigMap | quote }}, "kompass-dynamic-policy-config"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["kompass-dynamic-policy"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterRole }}
+  labels: {{- toYaml $labels | nindent 4 }}
+rules:
+  - apiGroups: ["rightsizing.kompass.zesty.co"]
+    resources: ["policies"]
+    verbs: ["get"]
+  - apiGroups: ["horizontalscaling.kompass.zesty.co"]
+    resources: ["policies"]
+    resourceNames: ["balanced"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $clusterRole }}
+  labels: {{- toYaml $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $clusterRole }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  schedule: {{ $schedule | quote }}
+  suspend: {{ $policy.suspend }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: {{ $policy.activeDeadlineSeconds }}
+      backoffLimit: 0
+      template:
+        metadata:
+          labels: {{- mergeOverwrite (deepCopy ($global.podLabels | default dict)) $labels | toYaml | nindent 12 }}
+          {{- with $global.podAnnotations }}
+          annotations: {{- toYaml . | nindent 12 }}
+          {{- end }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ $name }}
+          automountServiceAccountToken: false
+          volumes:
+            - name: kube-api
+              projected:
+                sources:
+                  - serviceAccountToken:
+                      path: token
+                      expirationSeconds: 3600
+                  - configMap:
+                      name: kube-root-ca.crt
+                      items: [{key: ca.crt, path: ca.crt}]
+          {{- with include "zesty-k8s.workload.resolveImagePullSecrets" (dict "root" . "global" $global "component" $policy) }}
+          imagePullSecrets: {{- . | nindent 12 }}
+          {{- end }}
+          {{- with $global.runtimeClassName }}
+          runtimeClassName: {{ . | quote }}
+          {{- end }}
+          {{- range $key := list "nodeSelector" "tolerations" "affinity" "topologySpreadConstraints" }}
+          {{- with get $global $key }}
+          {{ $key }}: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- end }}
+          securityContext: {{- toYaml $podSecurity | nindent 12 }}
+          containers:
+            - name: dynamic-policy
+              image: {{ include "zesty-k8s.image" (dict "root" . "image" $image) | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["/kompass-dynamic-policy"]
+              {{- with $policy.resources }}
+              resources: {{- toYaml . | nindent 16 }}
+              {{- end }}
+              securityContext: {{- include "zesty-k8s.workload.extractContainerSecurityContext" (dict "context" $security) | nindent 16 }}
+              volumeMounts:
+                - name: kube-api
+                  mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                  readOnly: true
+              env:
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: VICTORIAMETRICS_URL
+                  value: {{ include "zesty-k8s.victoriaMetrics.endpoint" . | quote }}
+                {{- if hasKey $global "victoriaMetricsRemotePrometheusWriteUrl" }}
+                {{- $url := trimSuffix "/" (toString $global.victoriaMetricsRemotePrometheusWriteUrl) }}
+                {{- if or (not (hasSuffix "/api/v1/write" $url)) (contains "?" $url) (contains "#" $url) }}
+                {{- fail "global.victoriaMetricsRemotePrometheusWriteUrl must end in /api/v1/write for Dynamic Policy" }}
+                {{- end }}
+                {{- $writeBase := trimSuffix "/api/v1/write" $url }}
+                {{- $endpoint := urlParse $writeBase }}
+                {{- if or (not (has $endpoint.scheme (list "http" "https"))) (empty $endpoint.hostname) }}
+                {{- fail "global.victoriaMetricsRemotePrometheusWriteUrl must be an absolute HTTP(S) URL with a hostname for Dynamic Policy" }}
+                {{- end }}
+                - name: VICTORIAMETRICS_WRITE_URL
+                  value: {{ $writeBase | quote }}
+                {{- end }}
+                - name: RIGHTSIZING_CONFIGMAP
+                  value: {{ $rightsizingConfigMap | quote }}
+                {{- $bridge := index $global "kompass-bridge" | default dict }}
+                {{- if $bridge.enabled }}
+                {{- range $key := list "BRIDGE_ENABLED" "BRIDGE_HOST" "BRIDGE_PORT" }}
+                - name: {{ $key }}
+                  valueFrom:
+                    configMapKeyRef:
+                      name: {{ include "zesty-k8s.configmap" $ | quote }}
+                      key: {{ $key }}
+                      optional: true
+                {{- end }}
+                {{- range $key := list "ORG_ID" "CLUSTER_ID" }}
+                - name: {{ $key }}
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $.Values.insights.secret | quote }}
+                      key: {{ $key }}
+                      optional: true
+                {{- end }}
+                {{- end }}
+{{- end }}

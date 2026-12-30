@@ -60,7 +60,9 @@ Falls back to .Chart.AppVersion when image.tag is empty.
 {{- with .Values.global.zestyImageRegistry -}}
 {{- $repository = printf "%s/%s" (trimSuffix "/" .) (regexReplaceAll `^([^/]*[.:][^/]*|localhost)/` $repository "") -}}
 {{- end -}}
-{{ $repository }}:{{ $tag }}
+{{- $ref := printf "%s:%v" $repository $tag -}}
+{{- $locks := index (.Chart.Annotations | default dict) "zesty.co/staging-images" | default "{}" | mustFromJson -}}
+{{- $ref }}{{ with index $locks $ref }}@{{ . }}{{ end -}}
 {{- end -}}
 
 {{/*

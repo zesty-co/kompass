@@ -3,6 +3,17 @@
 {{- $hookImagePullSecretName := include "pod-rightsizing.hookImagePullSecretName" . -}}
 {{- $hookImagePullSecrets := include "pod-rightsizing.hookImagePullSecrets" . | fromYamlArray -}}
 {{- $hooksWorkloadLabels := include "pod-rightsizing.workloadLabels" (dict "root" . "componentValues" .Values.hooks) | fromYaml }}
+{{- $crdNames := list
+  "workloadproperties.kompass.zesty.co"
+  "clusterworkloadproperties.kompass.zesty.co"
+  "virtualworkloads.kompass.zesty.co"
+  "clustervirtualworkloads.kompass.zesty.co"
+  "actions.rightsizing.kompass.zesty.co"
+  "clusteractions.rightsizing.kompass.zesty.co"
+  "policies.rightsizing.kompass.zesty.co"
+  "policies.horizontalscaling.kompass.zesty.co"
+  "initialvalues.rightsizing.kompass.zesty.co"
+}}
 {{- if $hookImagePullSecretName }}
 ---
 apiVersion: v1
@@ -40,10 +51,10 @@ metadata:
 rules:
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
-    verbs: ["get", "create", "update", "patch", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get", "list"]
+    # When server-side apply patches a missing CRD, the API server checks create permission for that name.
+    verbs: ["get", "create", "patch", "list", "watch"]
+    resourceNames:
+      {{- toYaml $crdNames | nindent 6 }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -137,28 +148,6 @@ spec:
             - |
               set -euo pipefail
 
-              CONFIGMAP_NAME="{{ .Release.Name }}-pre-upgrade-crds"
-              NAMESPACE="{{ .Release.Namespace }}"
-
-              echo "[DEBUG] Release Name: {{ .Release.Name }}"
-              echo "[DEBUG] Release Namespace: {{ .Release.Namespace }}"
-              echo "[DEBUG] ConfigMap Name: $CONFIGMAP_NAME"
-              echo "[DEBUG] Namespace: $NAMESPACE"
-
-              echo "[INFO] Waiting for ConfigMap $CONFIGMAP_NAME..."
-
-              for i in {1..120}; do
-                echo "[DEBUG] Attempt $i: Checking for ConfigMap $CONFIGMAP_NAME in namespace $NAMESPACE"
-                kubectl get configmaps -n "$NAMESPACE" | grep "$CONFIGMAP_NAME" && echo "[INFO] ConfigMap found in list." && break
-                if [ "$i" -eq 120 ]; then
-                  echo "[ERROR] ConfigMap $CONFIGMAP_NAME not found after 120 seconds."
-                  echo "[DEBUG] Listing all configmaps in namespace $NAMESPACE:"
-                  kubectl get configmaps -n "$NAMESPACE"
-                  exit 1
-                fi
-                sleep 1
-              done
-
               echo "[INFO] Applying CRDs (server-side apply)..."
 
               echo "[DEBUG] Files in /mnt/crds:"
@@ -187,12 +176,7 @@ spec:
 
               echo "[INFO] Waiting for CRDs to become Established..."
 
-              kubectl wait --for=condition=Established --timeout=120s crd/virtualworkloads.kompass.zesty.co
-              kubectl wait --for=condition=Established --timeout=120s crd/clustervirtualworkloads.kompass.zesty.co
-              kubectl wait --for=condition=Established --timeout=120s crd/actions.rightsizing.kompass.zesty.co
-              kubectl wait --for=condition=Established --timeout=120s crd/clusteractions.rightsizing.kompass.zesty.co
-              kubectl wait --for=condition=Established --timeout=120s crd/policies.rightsizing.kompass.zesty.co
-              kubectl wait --for=condition=Established --timeout=120s crd/policies.horizontalscaling.kompass.zesty.co
-              kubectl wait --for=condition=Established --timeout=120s crd/initialvalues.rightsizing.kompass.zesty.co
+              kubectl wait --for=condition=Established --timeout=120s{{- range $crdNames }} \
+                crd/{{ . }}{{- end }}
 
               echo "[INFO] All CRDs are Established."

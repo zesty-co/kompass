@@ -1,0 +1,268 @@
+suite: GPU pre-install and pre-upgrade validation
+kubernetesProvider:
+  scheme:
+    v1/ConfigMap:
+      gvr: {version: v1, resource: configmaps}
+      namespaced: true
+templates:
+  - templates/pre-install-hooks/kompass-validator.yaml
+tests:
+  - it: preserves the original hook without GPU permissions or containers by default
+    documentIndex: 3
+    asserts:
+      - hasDocuments:
+          count: 4
+      - notExists:
+          path: spec.template.spec.initContainers
+      - notExists:
+          path: spec.activeDeadlineSeconds
+      - notExists:
+          path: metadata.annotations["helm.sh/hook-output-log-policy"]
+  - it: preserves default cluster permissions when GPU is disabled
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [storage.k8s.io]
+              resources: [csidrivers, storageclasses]
+              verbs: [get, list]
+            - apiGroups: [config.openshift.io]
+              resources: [clusterversions]
+              verbs: [list]
+            - apiGroups: [apps]
+              resources: [deployments, daemonsets]
+              verbs: [get, list]
+            - apiGroups: [""]
+              resources: [namespaces, services]
+              verbs: [get, list]
+
+  - it: runs GPU preflight only before install and upgrade with bounded execution
+    set:
+      rightsizing.gpu.enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-5"
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 600
+      - equal:
+          path: metadata.annotations["helm.sh/hook-output-log-policy"]
+          value: hook-failed
+      - notExists:
+          path: spec.template.spec.initContainers
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 2
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: gpu-preflight
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: kompass-validator
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never
+      - equal:
+          path: spec.backoffLimit
+          value: 0
+
+  - it: checks the configured global ConfigMap when first enabling managed GPU components
+    release: {name: kompass, namespace: zesty-system, upgrade: true}
+    set:
+      global.globalConfigName: custom-kompass-config
+      rightsizing.gpu.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: custom-kompass-config
+            namespace: zesty-system
+          data:
+            gpu_inventory_required: "false"
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: metadata.annotations["kompass.zesty.co/installing"]
+          value: kompass
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation
+
+  - it: keeps the inventory mandatory when upgrading an existing managed GPU stack
+    release: {name: kompass, namespace: zesty-system, upgrade: true}
+    set:
+      rightsizing.gpu.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: global-config
+            namespace: zesty-system
+          data:
+            gpu_inventory_required: "true"
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - notExists:
+          path: metadata.annotations["kompass.zesty.co/installing"]
+
+  - it: preserves pre-upgrade execution and terminal diagnostics on upgrades
+    release:
+      upgrade: true
+    set:
+      rightsizing.gpu.enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-output-log-policy"]
+          value: hook-failed
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value: [python3, -B, -u, /gpu-preflight/preflight.py]
+
+  - it: provides prerequisite settings and packages executable Python without sensitive arbitrary values
+    set:
+      rightsizing.gpu.enabled: true
+      gpu.gpu-operator.driver.env: [{name: SECRET, value: private-test-value}]
+      validator.gpu.nodeSelector: {pool: gpu}
+      gpu.gpu-fractioning.fractioningAgent.nriSocketPath: /run/custom-nri.sock
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-6"
+      - matchRegex:
+          path: data["settings.json"]
+          pattern: '"version": "615.71.09"'
+      - matchRegex:
+          path: data["settings.json"]
+          pattern: '"pool": "gpu"'
+      - matchRegex:
+          path: data["settings.json"]
+          pattern: '"nriSocketPath": "/run/custom-nri.sock"'
+      - notMatchRegex:
+          path: data["settings.json"]
+          pattern: private-test-value
+      - matchRegex:
+          path: data["preflight.py"]
+          pattern: 'def preflight\(config, api, report\):'
+
+  - it: supports a completely external GPU stack without absent dependency defaults
+    set:
+      rightsizing.gpu.enabled: true
+      gpu.gpu-operator.enabled: false
+      gpu.gpu-fractioning.enabled: false
+      gpu.kai-scheduler.enabled: false
+      rightsizing.gpu.defaultQueue: inference
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["settings.json"]
+          pattern: '"gpu-fractioning": \{\s+"enabled": false'
+      - matchRegex:
+          path: data["settings.json"]
+          pattern: '"nriSocketPath": "/var/run/nri/nri.sock"'
+
+  - it: scopes probe creation to the release namespace
+    set:
+      rightsizing.gpu.enabled: true
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules[0].resources
+          value: [pods]
+      - equal:
+          path: rules[0].verbs
+          value: [get, list, create, delete]
+      - equal:
+          path: rules[1].resources
+          value: [pods/log]
+      - contains:
+          path: rules
+          content: {apiGroups: [rbac.authorization.k8s.io], resources: [rolebindings], resourceNames: [kompass-validator-gpu-probes], verbs: [delete]}
+
+  - it: limits GPU cluster writes to revoking the probe binding
+    set:
+      rightsizing.gpu.enabled: true
+    documentSelector:
+      path: rules[0].resources[0]
+      value: nodes
+    asserts:
+      - equal:
+          path: rules[0].resources
+          value: [nodes]
+      - contains:
+          path: rules
+          content: {apiGroups: [rbac.authorization.k8s.io], resources: [clusterrolebindings], resourceNames: [kompass-validator-gpu-probes], verbs: [delete]}
+      - equal:
+          path: rules[0].verbs
+          value: [get, list]
+      - contains:
+          path: rules
+          content: {apiGroups: [node.k8s.io], resources: [runtimeclasses], verbs: [list]}
+      - contains:
+          path: rules
+          content: {apiGroups: [gpu-fractioning.kai.scheduler], resources: [gpufractioningconfigs], verbs: [get, list]}
+      - contains:
+          path: rules
+          content: {nonResourceURLs: [/version], verbs: [get]}
+      - contains:
+          path: rules
+          content: {apiGroups: [""], resources: [pods], verbs: [list]}
+      - notContains:
+          path: rules
+          content: {apiGroups: [""], resources: [pods/proxy], verbs: [get]}
+
+  - it: refuses disabling the service account token needed for GPU API checks
+    set:
+      rightsizing.gpu.enabled: true
+      validator.automountServiceAccountToken: false
+    asserts:
+      - failedTemplate:
+          errorMessage: GPU preflight requires validator.automountServiceAccountToken=true (or inherit the Kubernetes default)
+
+  - it: passes private registry secret references and custom probe images
+    set:
+      rightsizing.gpu.enabled: true
+      validator.imagePullSecrets: [{name: private-registry}]
+      validator.gpu.image: registry.example/python:3.13
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["settings.json"]
+          pattern: '"name": "private-registry"'
+      - matchRegex:
+          path: data["settings.json"]
+          pattern: '"image": "registry.example/python:3.13"'

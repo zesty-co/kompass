@@ -3,7 +3,8 @@
 {{- $actionTakerKubeRbacProxySecurityContext := include "pod-rightsizing.securityContext.actionTakerKubeRbacProxy" (dict "root" . "actionTakerSecurityContext" .Values.actionTaker.securityContext "kubeRbacProxySecurityContext" .Values.actionTaker.kubeRbacProxy.securityContext) | fromYaml }}
 {{- $actionTakerPodLabels := include "pod-rightsizing.podTemplateLabels" (dict "root" . "componentValues" .Values.actionTaker) | fromYaml }}
 {{- $actionTakerPodAnnotations := include "pod-rightsizing.podTemplateAnnotations" (dict "root" . "componentValues" .Values.actionTaker) | fromYaml }}
-{{- $actionTakerPodAnnotations = mergeOverwrite (deepCopy $actionTakerPodAnnotations) (dict "checksum/pilot-config" (include (print $.Template.BasePath "/config/pilotConfigmap.yaml") . | sha256sum)) }}
+{{- $actionTakerPodAnnotations = mergeOverwrite (deepCopy $actionTakerPodAnnotations) (dict "checksum/gpu-config" (include "rightsizing.gpuConfig" . | sha256sum) "checksum/pilot-config" (include (print $.Template.BasePath "/config/pilotConfigmap.yaml") . | sha256sum)) }}
+{{- $_ := set $actionTakerPodAnnotations "checksum/rbac" (include (print $.Template.BasePath "/action-taker/role.yaml") . | sha256sum) }}
 {{- if .Values.jvmRightsizingEnabled }}
 {{- $actionTakerPodAnnotations = mergeOverwrite $actionTakerPodAnnotations (dict "checksum/jvm-manual-selection" (include "pod-rightsizing.jvmManualSelectionRules" . | sha256sum)) }}
 {{- end }}
@@ -120,7 +121,6 @@ spec:
             - --server-port={{ .Values.actionTaker.serverPort }}
             - --image-tag={{ .Values.actionTaker.image.tag }}
             - --rightsizing-enabled={{ .Values.enabled }}
-            - --read-scope={{ .Values.global.readScope | default "cluster" }}
             {{- if .Values.actionTaker.image.args }}
             {{- range .Values.actionTaker.image.args }}
             - {{ . }}
@@ -143,6 +143,12 @@ spec:
           command:
             - /action-taker
           env:
+            - name: GPU_ENABLED
+              value: {{ .Values.gpu.enabled | default false | quote }}
+            - name: GPU_METRICS_ENABLED
+              value: {{ include "pod-rightsizing.gpuMetrics.enabled" . | quote }}
+            - name: VLLM_METADATA_INIT_IMAGE
+              value: {{ printf "%s%s:%s" .Values.registry .Values.vllmMetadata.image.name (.Values.vllmMetadata.image.tag | default .Chart.AppVersion) | quote }}
             {{- if eq .Values.actionTaker.enableWebhooks false }}
             - name: ENABLE_WEBHOOKS
               value: "false"
@@ -228,8 +234,6 @@ spec:
                   fieldPath: spec.serviceAccountName
             - name: RIGHTSIZING_SECRET_NAME
               value: {{ .Values.secret }}
-            - name: SUPPORTED_KINDS_SECRET_NAME
-              value: {{ .Values.global.supportedKindsSecretName | quote }}
             - name: JVM_RIGHTSIZING_ENABLED
               value: {{ .Values.jvmRightsizingEnabled | default false | quote }}
             {{- if .Values.actionTaker.env }}

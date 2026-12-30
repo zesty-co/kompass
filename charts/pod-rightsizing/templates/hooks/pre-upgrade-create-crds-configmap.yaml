@@ -8,6 +8,10 @@ metadata:
     helm.sh/hook-weight: "-100"
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 data:
+  kompass.zesty.co_clusterworkloadproperties.yaml: |
+{{ .Files.Get "crds/kompass.zesty.co_clusterworkloadproperties.yaml" | indent 4 }}
+  kompass.zesty.co_workloadproperties.yaml: |
+{{ .Files.Get "crds/kompass.zesty.co_workloadproperties.yaml" | indent 4 }}
   kompass.zesty.co_clustervirtualworkloads.yaml: |
 {{ .Files.Get "crds/kompass.zesty.co_clustervirtualworkloads.yaml" | indent 4 }}
   kompass.zesty.co_virtualworkloads.yaml: |

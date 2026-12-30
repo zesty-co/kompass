@@ -1,0 +1,170 @@
+suite: GPU configuration store
+templates:
+  - templates/dependencies/gpu-config.yaml
+tests:
+  - it: skips the GPU ConfigMap when Rightsizing renders it
+    set:
+      rightsizing.gpu.externalConfig: false
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: renders GPU settings independently of stack enablement
+    template: templates/dependencies/gpu-config.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: kompass-rightsizing-gpu-config
+      - equal:
+          path: data["gpuRecommendation.increaseMinRelative"]
+          value: "0.05"
+      - equal:
+          path: data["gpuRecommendation.increaseMinAbsolute"]
+          value: "4Gi"
+      - equal:
+          path: data["gpuRecommendation.increaseKVUsageThreshold"]
+          value: "0.95"
+      - equal:
+          path: data["gpuRecommendation.decreaseMinRelative"]
+          value: "0.10"
+      - equal:
+          path: data["gpuRecommendation.decreaseMinAbsolute"]
+          value: "1Gi"
+      - equal:
+          path: data["gpuDetector.vllm.images"]
+          value: vllm
+  - it: renders custom thresholds and detector signals
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.recommendation.increaseMinRelative: "0.08"
+      rightsizing.gpu.recommendation.decreaseMinAbsolute: 2Gi
+      rightsizing.gpu.detector.vllm.images: [my-vllm, custom-engine]
+    asserts:
+      - equal:
+          path: data["gpuRecommendation.increaseMinRelative"]
+          value: "0.08"
+      - equal:
+          path: data["gpuRecommendation.decreaseMinAbsolute"]
+          value: "2Gi"
+      - equal:
+          path: data["gpuDetector.vllm.images"]
+          value: my-vllm,custom-engine
+
+  - it: allows impact ratios above one and dimensionless quantities
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.recommendation.increaseMinRelative: "1.5"
+      rightsizing.gpu.recommendation.decreaseMinRelative: "150m"
+      rightsizing.gpu.recommendation.decreaseMinAbsolute: "0Mi"
+    asserts:
+      - equal:
+          path: data["gpuRecommendation.increaseMinRelative"]
+          value: "1.5"
+      - equal:
+          path: data["gpuRecommendation.decreaseMinRelative"]
+          value: "150m"
+      - equal:
+          path: data["gpuRecommendation.decreaseMinAbsolute"]
+          value: "0Mi"
+  - it: rejects utilization above one
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.recommendation.increaseKVUsageThreshold: "1.1"
+    asserts:
+      - failedTemplate:
+          errorMessage: gpu.recommendation.increaseKVUsageThreshold must be between 0 and 1
+  - it: rejects negative buffer
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.recommendation.buffer: "-0.1"
+    asserts:
+      - failedTemplate:
+          errorPattern: "buffer"
+  - it: rejects invalid relative units
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.recommendation.increaseMinRelative: "1Gi"
+    asserts:
+      - failedTemplate:
+          errorPattern: "increaseMinRelative"
+  - it: rejects absolute without units
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.recommendation.increaseMinAbsolute: "4"
+    asserts:
+      - failedTemplate:
+          errorPattern: "increaseMinAbsolute"
+  - it: rejects empty detector matchers
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.detector.vllm.images: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "images"
+  - it: rejects invalid environment name
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.engineScriptEnv.vllm: "BAD NAME"
+    asserts:
+      - failedTemplate:
+          errorPattern: "vllm"
+  - it: rejects missing recommendation setting
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.recommendation.buffer: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "buffer"
+  - it: rejects the same nonempty name for SGLang tokens and fraction
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.engineScriptEnv.sglang: SHARED_INPUT
+      rightsizing.gpu.engineScriptEnv.sglangMemFractionStatic: SHARED_INPUT
+    asserts:
+      - failedTemplate:
+          errorMessage: gpu.engineScriptEnv.sglang and gpu.engineScriptEnv.sglangMemFractionStatic must name different environment variables
+  - it: allows the same env name for different engines
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.engineScriptEnv.vllm: CACHE_SIZE
+      rightsizing.gpu.engineScriptEnv.sglang: CACHE_SIZE
+      rightsizing.gpu.engineScriptEnv.sglangMemFractionStatic: STATIC_FRACTION
+    asserts:
+      - equal:
+          path: data["gpu.engineScriptEnv.sglang"]
+          value: CACHE_SIZE
+  - it: permits configuring only the SGLang fraction mapping
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.engineScriptEnv.sglangMemFractionStatic: STATIC_FRACTION
+    asserts:
+      - equal:
+          path: data["gpu.engineScriptEnv.sglangMemFractionStatic"]
+          value: STATIC_FRACTION
+  - it: disables inline script lookup by default
+    template: templates/dependencies/gpu-config.yaml
+    asserts:
+      - equal:
+          path: data["gpu.engineScriptEnv.vllm"]
+          value: ""
+      - equal:
+          path: data["gpu.engineScriptEnv.sglang"]
+          value: ""
+      - equal:
+          path: data["gpu.engineScriptEnv.sglangMemFractionStatic"]
+          value: ""
+  - it: renders configured engine script env names
+    template: templates/dependencies/gpu-config.yaml
+    set:
+      rightsizing.gpu.engineScriptEnv.vllm: VLLM_SCRIPT
+      rightsizing.gpu.engineScriptEnv.sglang: SGLANG_SCRIPT
+      rightsizing.gpu.engineScriptEnv.sglangMemFractionStatic: SGLANG_FRACTION
+    asserts:
+      - equal:
+          path: data["gpu.engineScriptEnv.vllm"]
+          value: VLLM_SCRIPT
+      - equal:
+          path: data["gpu.engineScriptEnv.sglang"]
+          value: SGLANG_SCRIPT
+      - equal:
+          path: data["gpu.engineScriptEnv.sglangMemFractionStatic"]
+          value: SGLANG_FRACTION

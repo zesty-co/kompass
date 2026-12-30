@@ -5,3 +5,4 @@
 {{- fail "jvmRightsizingEnabled=true requires jvmMetrics.enabled=true" -}}
 {{- end -}}
 {{- include "pod-rightsizing.validate.guardianRequestCeilings" . -}}
+{{- include "pod-rightsizing.validate.dynamicPolicyPriority" . -}}

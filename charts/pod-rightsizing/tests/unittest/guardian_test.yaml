@@ -331,23 +331,23 @@ tests:
       global.cxLogging.metricsUrl: https://metrics.example.test
       global.cxLogging.ingressUrl: https://logs.example.test
     asserts:
-      - equal:
-          path: spec.template.spec.containers[0].env[3]
-          value:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
             name: CX_API_KEY
             valueFrom:
               secretKeyRef:
                 name: cx-secret
                 key: api-key
                 optional: true
-      - equal:
-          path: spec.template.spec.containers[0].env[4]
-          value:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
             name: CX_CLUSTER_NAME
             value: cluster-one
-      - equal:
-          path: spec.template.spec.containers[0].env[6]
-          value:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
             name: CORALOGIX_INGRESS_URL
             value: https://logs.example.test
 

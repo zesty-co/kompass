@@ -2,6 +2,17 @@ suite: Insights ConfigMap
 templates:
   - templates/configMap.yaml
 tests:
+  - it: accepts a disabled Bridge without service settings in a standalone installation
+    set:
+      global.kompass-bridge.enabled: false
+    asserts:
+      - equal:
+          path: data.BRIDGE_ENABLED
+          value: "false"
+      - equal:
+          path: data.BRIDGE_PORT
+          value: ""
+
   - it: ignores legacy S3 overrides without changing Athena or metadata settings
     set:
       s3override.enabled: true

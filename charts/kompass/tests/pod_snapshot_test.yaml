@@ -1,0 +1,31 @@
+suite: Insights Pod snapshot reporting through the umbrella chart
+templates:
+  - charts/kompass-insights/templates/deployment.yaml
+  - charts/kompass-insights/templates/configMap.yaml
+tests:
+  - it: inherits the disabled Insights default
+    template: charts/kompass-insights/templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BRIDGE_OMIT_POD_ENV, value: "false"}
+
+  - it: preserves the full Pod spec for explicit false
+    template: charts/kompass-insights/templates/deployment.yaml
+    set:
+      kompass-insights:
+        reductPodEnvFromSpec: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BRIDGE_OMIT_POD_ENV, value: "false"}
+
+  - it: enables omission through the nested Insights override
+    template: charts/kompass-insights/templates/deployment.yaml
+    set:
+      kompass-insights:
+        reductPodEnvFromSpec: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BRIDGE_OMIT_POD_ENV, value: "true"}

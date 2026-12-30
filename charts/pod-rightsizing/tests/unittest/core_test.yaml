@@ -6,8 +6,72 @@ templates:
   - templates/action-taker/action-taker.yaml
   - templates/config/initial-values-cm.yaml
   - templates/config/pilotConfigmap.yaml
+  - templates/action-taker/role.yaml
   - templates/config/jvmConfigmap.yaml
 tests:
+  - it: configures Action Taker Pod mutations with both GPU flags off
+    template: templates/action-taker/action-taker.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: false
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == 'action-taker')].env[?(@.name == 'GPU_ENABLED')].value
+          value: "false"
+      - equal:
+          path: spec.template.spec.containers[?(@.name == 'action-taker')].env[?(@.name == 'GPU_METRICS_ENABLED')].value
+          value: "false"
+
+  - it: configures Action Taker Pod mutations with metrics only
+    template: templates/action-taker/action-taker.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == 'action-taker')].env[?(@.name == 'GPU_ENABLED')].value
+          value: "false"
+      - equal:
+          path: spec.template.spec.containers[?(@.name == 'action-taker')].env[?(@.name == 'GPU_METRICS_ENABLED')].value
+          value: "true"
+
+  - it: configures Action Taker Pod mutations with the GPU stack only
+    template: templates/action-taker/action-taker.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == 'action-taker')].env[?(@.name == 'GPU_ENABLED')].value
+          value: "true"
+      - equal:
+          path: spec.template.spec.containers[?(@.name == 'action-taker')].env[?(@.name == 'GPU_METRICS_ENABLED')].value
+          value: "true"
+
+  - it: configures Action Taker Pod mutations with both GPU flags on
+    template: templates/action-taker/action-taker.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == 'action-taker')].env[?(@.name == 'GPU_ENABLED')].value
+          value: "true"
+      - equal:
+          path: spec.template.spec.containers[?(@.name == 'action-taker')].env[?(@.name == 'GPU_METRICS_ENABLED')].value
+          value: "true"
+
+  - it: exposes the versioned vLLM metadata init image to Action Taker
+    template: templates/action-taker/action-taker.yaml
+    set:
+      registry: registry.example.test
+      vllmMetadata.image.name: /rightsizing/vllm-metadata-init
+      vllmMetadata.image.tag: v0.12.3
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[?(@.name == 'action-taker')].env[?(@.name == 'VLLM_METADATA_INIT_IMAGE')].value
+          value: registry.example.test/rightsizing/vllm-metadata-init:v0.12.3
+
   - it: defaults JVM rightsizing environment flag to false in Action Taker
     template: templates/action-taker/action-taker.yaml
     asserts:
@@ -79,9 +143,6 @@ tests:
       - equal:
           path: data.actionInformerDebounceDuration
           value: "500ms"
-      - equal:
-          path: data.reportSnapshotEnabled
-          value: "false"
       - equal:
           path: data.clusterActionListReportingEnabled
           value: "false"

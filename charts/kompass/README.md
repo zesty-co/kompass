@@ -84,9 +84,62 @@ victoriaMetricsCluster:
 
 ### Notes
 
-- VMAuth is the client-facing endpoint. Use the global URLs:
-  - `global.victoriaMetricsRemoteUrl` (read/API)
-  - `global.victoriaMetricsRemotePrometheusWriteUrl` (Prometheus remote_write)
+#### VictoriaMetrics client endpoints
+
+Both modes use `http://kompass-victoria-metrics-auth:8427` by default.
+VMAuth takes its Service name from `global.victoriaMetricsNameOverride`.
+Grafana, Insights and Rightsizing read `global.victoriaMetricsRemoteUrl` directly.
+The vmagent and vmalert charts take literal URLs. Helm resolves YAML aliases before merging overrides.
+
+To rename VMAuth, set the globals and enabled clients together in one values file:
+
+```yaml
+global:
+  victoriaMetricsNameOverride: vm-alt
+  victoriaMetricsRemoteUrl: &vmBase http://vm-alt:8427
+  victoriaMetricsRemotePrometheusWriteUrl: &vmWrite http://vm-alt:8427/api/v1/write
+victoriaMetricsAgent:
+  remoteWrite:
+    - url: *vmWrite
+victoriaMetricsAlert:
+  server:
+    datasource:
+      url: *vmBase
+    remote:
+      read:
+        url: *vmBase
+      write:
+        url: *vmBase
+```
+
+Use the primary Service port. If VMAuth and its clients span namespaces, qualify the hostname in both URLs, for example `vm-alt.monitoring:8427`.
+`global.namespaceOverride` can move VictoriaMetrics components while Insights and Rightsizing stay in the release namespace.
+Before installation, create any additional namespaces. The chart places VMAuth's Secret and the required client ConfigMaps beside their workloads.
+To move the storage cluster, set `victoriaMetricsCluster.namespaceOverride`. Keep vmselect, vminsert and vmstorage with their Services in that namespace.
+To move vmalert and its ServiceAccount together, set `victoriaMetricsAlert.namespaceOverride`.
+If Grafana's datasource sidecar watches the release namespace, the VictoriaMetrics datasource ConfigMap stays there.
+Otherwise, include Grafana's namespace in `grafana.sidecar.datasources.searchNamespace` or leave it unset to use Grafana's namespace.
+If you use optional product rules or scrape fragments, keep their consumers in the release namespace or provide those ConfigMaps in the target namespace.
+If you set `victoriaMetricsAuth.fullnameOverride`, keep it consistent with the global name.
+
+If you disable the VMAuth Service, you can use separate external query and ingestion endpoints.
+If either vmagent or vmalert is enabled, override both global URLs together or keep both defaults.
+
+- Set `victoriaMetricsAlert.server.datasource.url` and `victoriaMetricsAlert.server.remote.read.url` to `global.victoriaMetricsRemoteUrl`.
+  If `remoteRead.disablePathAppend` is true, include `/api/v1/query` in both vmalert URLs.
+  If `datasource.appendTypePrefix` is true, vmalert adds `/prometheus` to the datasource URL.
+- Set `victoriaMetricsAlert.server.remote.write.url` to `global.victoriaMetricsRemotePrometheusWriteUrl` without the `/api/v1/write` suffix.
+  If `remoteWrite.disablePathAppend` is true, supply the full write URL instead.
+- Include the full write URL in `victoriaMetricsAgent.remoteWrite`. vmagent accepts additional destinations.
+  If you override `remoteWrite.url` in `victoriaMetricsAgent.extraArgs`, include the full write URL in the comma-separated list.
+  Use literal URL characters or percent encoding. Avoid backslash escapes in URLs.
+
+If you change the global URLs, use `helm template` to check for mismatched client flags, including conflicting `extraArgs`.
+These errors block installation and upgrades. `helm lint` only logs them.
+With the default globals, you can still set independent client URLs.
+
+#### Internal routing
+
 - Service names used by internal routing are taken from `fullnameOverride` values and are required:
   - `victoriaMetrics.server.fullnameOverride`
   - `victoriaMetricsCluster.vmselect.fullnameOverride`

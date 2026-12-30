@@ -3,6 +3,65 @@ templates:
   - templates/dependencies/vm-configs.yaml
 
 tests:
+  - it: keeps only the required recording rules beside vmalert when vmagent is disabled
+    release: &release
+      namespace: zesty-system
+    set: &movedAlert
+      victoriaMetricsAgent.enabled: false
+      victoriaMetricsAlert.namespaceOverride: monitoring
+      global.victoriaMetricsRemoteUrl: &vmBase http://kompass-victoria-metrics-auth.zesty-system:8427
+      global.victoriaMetricsRemotePrometheusWriteUrl: &vmWrite http://kompass-victoria-metrics-auth.zesty-system:8427/api/v1/write
+      victoriaMetricsAlert.server.datasource.url: *vmBase
+      victoriaMetricsAlert.server.remote.read.url: *vmBase
+      victoriaMetricsAlert.server.remote.write.url: *vmBase
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: kompass-vm-custom-recording-rules
+      - equal:
+          path: metadata.namespace
+          value: monitoring
+      - isNotEmpty:
+          path: data["custom-rules.yaml"]
+
+  - it: scrapes the enabled vmalert Service in its server namespace
+    release: *release
+    set:
+      <<: *movedAlert
+      victoriaMetricsAgent.enabled: true
+      victoriaMetricsAgent.remoteWrite:
+        - url: *vmWrite
+    documentSelector:
+      path: metadata.name
+      value: kompass-vmagent-scrape-configs
+    asserts:
+      - matchRegex:
+          path: data["kompass-scrape-config.yml"]
+          pattern: 'kompass-victoria-metrics-alert-server\.monitoring:8880'
+
+  - it: omits the alert target and rules when only vmagent is enabled
+    set:
+      victoriaMetricsAlert.enabled: false
+    documentSelector:
+      path: metadata.name
+      value: kompass-vmagent-scrape-configs
+    asserts:
+      - hasDocuments:
+          count: 2
+      - notMatchRegex:
+          path: data["kompass-scrape-config.yml"]
+          pattern: "job_name: 'vmalert'"
+
+  - it: omits configuration when both consumers are disabled
+    set:
+      victoriaMetricsAgent.enabled: false
+      victoriaMetricsAlert.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
   - it: leaves the existing node scrape jobs unchanged by default
     documentSelector:
       path: metadata.name

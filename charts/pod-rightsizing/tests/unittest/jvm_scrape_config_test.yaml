@@ -134,6 +134,23 @@ tests:
       - failedTemplate:
           errorMessage: jvmMetrics.scrapeConfigs[0].scheme must be either http or https
 
+  - it: accepts daily and fractional JVM scrape intervals
+    set:
+      jvmMetrics:
+        enabled: true
+        scrapeConfigs:
+          - labels: {app: java}
+            scrapeInterval: 1d
+          - labels: {app: fast}
+            scrapeInterval: 1.5s
+    asserts:
+      - matchRegex:
+          path: data["jvm.yaml"]
+          pattern: 'scrape_interval: 1[.]5s'
+      - matchRegex:
+          path: data["jvm.yaml"]
+          pattern: 'scrape_interval: 1d'
+
   - it: renders valid JVM scrape config
     set:
       jvmMetrics:

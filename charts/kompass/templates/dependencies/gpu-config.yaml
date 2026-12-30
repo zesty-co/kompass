@@ -1,0 +1,15 @@
+{{- if .Values.rightsizing.gpu.externalConfig }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kompass-rightsizing-gpu-config
+  namespace: {{ .Release.Namespace }}
+data:
+  {{- include "rightsizing.gpuConfig" .Subcharts.rightsizing | nindent 2 }}
+  {{- if .Values.rightsizing.gpu.enabled }}
+  {{- $kai := include "kompass.gpuKaiConfig" . | fromJson }}
+  gpu.kai.schedulerName: {{ $kai.schedulerName | quote }}
+  gpu.kai.queueLabelKey: {{ $kai.queueLabelKey | quote }}
+  gpu.kai.defaultQueue: {{ $kai.defaultQueue | quote }}
+  {{- end }}
+{{- end }}

@@ -14,12 +14,10 @@ tests:
         - Group: example.io
           Version: v1
           Kind: Widget
-          Alias: widget
       global.additionalSupportedKinds:
         - Group: extension.io
           Version: v2
           Kind: Gadget
-          Alias: gadget
           Resource: gadgets
     asserts:
       - contains:
@@ -45,16 +43,5 @@ tests:
     template: templates/validations.yaml
     set:
       global.additionalSupportedKinds: []
-    asserts:
-      - notFailedTemplate: {}
-  - it: accepts builtin properties used by the parent catalog
-    template: templates/validations.yaml
-    set:
-      global.supportedKinds:
-        - Group: apps
-          Version: v1
-          Kind: Deployment
-          Alias: deployment
-          Properties: [Native, Standalone, Virtual, Builtin]
     asserts:
       - notFailedTemplate: {}

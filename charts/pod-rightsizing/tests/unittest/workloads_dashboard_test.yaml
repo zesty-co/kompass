@@ -82,3 +82,11 @@ tests:
       - notMatchRegex:
           path: data["workloads-table.json"]
           pattern: 'kompass_container_jvm_exporter_present'
+  - it: keeps audit policy names in the existing policy column
+    asserts:
+      - matchRegex:
+          path: data["audit-log-dashboard.json"]
+          pattern: '"policy":\s*[0-9]+'
+      - notMatchRegex:
+          path: data["audit-log-dashboard.json"]
+          pattern: 'policy_source|Policy source'

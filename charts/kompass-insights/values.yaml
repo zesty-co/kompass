@@ -30,6 +30,10 @@ global:
   guardian:
     enabled: false
 orgID: ""
+# Only boolean true omits env and envFrom from regular, init and ephemeral
+# containers in Pod specs sent through Bridge. Requires a compatible Insights
+# Agent and a rollout. Annotations and other fields can still contain this data.
+reductPodEnvFromSpec: false
 log:
   level: 0
   remote: true
@@ -38,6 +42,19 @@ image:
   repository: "672188301118.dkr.ecr.eu-west-1.amazonaws.com/zesty-k8s/agent"
   pullPolicy: Always
   tag: ~
+internal:
+  dynamicPolicy:
+    repository: "672188301118.dkr.ecr.eu-west-1.amazonaws.com/zesty-k8s/kompass-dynamic-policy"
+    # Leave empty to omit the worker and its RBAC.
+    imageTag: "v0.0.1"
+    suspend: false
+    activeDeadlineSeconds: 18000
+    resources:
+      requests:
+        cpu: 200m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
 nameOverride: ~
 fullnameOverride: ~
 serviceAccount:
@@ -145,7 +162,7 @@ manager:
   repository: "672188301118.dkr.ecr.eu-west-1.amazonaws.com/zesty-k8s/kompass-manager"
   pullPolicy: Always
   # -- Manager image tag; defaults to image.tag, or Chart.AppVersion when image.tag is unset.
-  tag: v0.0.4
+  tag: "v0.0.5"
   # -- False runs Manager as an Insights sidecar; true runs a separate host-networked Deployment.
   hostNetwork: false
   # -- (array) additional command-line arguments for the manager container

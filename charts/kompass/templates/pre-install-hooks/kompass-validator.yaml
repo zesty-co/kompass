@@ -11,6 +11,59 @@
 {{- $validatorAutomountServiceAccountToken := include "kompass.workload.resolveBool" (dict "global" $globalValues "component" $validatorValues "key" "automountServiceAccountToken") | trim -}}
 {{- $validatorRuntimeClassName := include "kompass.workload.resolveString" (dict "global" $globalValues "component" $validatorValues "key" "runtimeClassName") | trim -}}
 {{- $validatorServiceAccountName := index $validatorValues "serviceAccountName" | default "" | trim | default "kompass-validator" -}}
+{{- /* VM PVC templates read component values. Overriding global.storageClassName does not update YAML aliases. */ -}}
+{{- $vmWorkloads := list -}}
+{{- if .Values.victoriaMetrics.enabled -}}
+  {{- $vmWorkloads = append $vmWorkloads .Values.victoriaMetrics.server -}}
+{{- end -}}
+{{- if .Values.victoriaMetricsAgent.enabled -}}
+  {{- $vmWorkloads = append $vmWorkloads .Values.victoriaMetricsAgent -}}
+{{- end -}}
+{{- if .Values.victoriaMetricsAlert.enabled -}}
+  {{- $vmWorkloads = append $vmWorkloads .Values.victoriaMetricsAlert.alertmanager -}}
+{{- end -}}
+{{- $vmVolumes := list -}}
+{{- /* Standalone deployment PVCs render even when server.enabled or alertmanager.enabled is false. */ -}}
+{{- range $app := $vmWorkloads -}}
+  {{- if or (eq $app.mode "deployment") (and $app.enabled (eq $app.mode "statefulSet") (hasKey $app "statefulSet")) -}}
+    {{- $vmVolumes = append $vmVolumes $app.persistentVolume -}}
+  {{- end -}}
+{{- end -}}
+{{- $cluster := .Values.victoriaMetricsCluster -}}
+{{- if $cluster.enabled -}}
+  {{- $common := $cluster.common | default dict -}}
+  {{- $storage := merge (deepCopy $cluster.vmstorage) $common -}}
+  {{- /* The cluster chart only renders a PVC selector for vmselect in deployment mode. */ -}}
+  {{- if $storage.enabled -}}
+    {{- $vmVolumes = append $vmVolumes (omit $storage.persistentVolume "matchLabels") -}}
+  {{- end -}}
+  {{- $select := merge (deepCopy $cluster.vmselect) $common -}}
+  {{- if and $select.enabled (eq $select.mode "deployment" "statefulSet") (hasKey $select $select.mode) -}}
+    {{- $pvc := $select.persistentVolume -}}
+    {{- if eq $select.mode "statefulSet" -}}
+      {{- $pvc = omit $pvc "matchLabels" -}}
+    {{- end -}}
+    {{- $vmVolumes = append $vmVolumes $pvc -}}
+  {{- end -}}
+{{- end -}}
+{{- $storageClasses := list -}}
+{{- range $pvc := $vmVolumes -}}
+  {{- if and $pvc.enabled (not $pvc.existingClaim) -}}
+    {{- /* VM renders class names unquoted. Some StatefulSet templates turn "-" into a blank (YAML null). */ -}}
+    {{- $name := $pvc.storageClassName | default "" | toString | trim -}}
+    {{- $class := ternary "" $name (eq (lower $name) "-" "~" "null") -}}
+    {{- /* A selector can bind a classless static volume without a cluster default. */ -}}
+    {{- if or $class (not $pvc.matchLabels) -}}
+      {{- $storageClasses = append $storageClasses $class -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $dcgm := dict -}}
+{{- if .Values.rightsizing.gpu.enabled -}}
+  {{- $dcgm = include "kompass.dcgmDiscovery" . | fromJson -}}
+{{- end -}}
+{{- $preflightName := printf "%s-gpu-preflight" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- $gpuProbeRoleName := printf "%s-gpu-probes" ($validatorServiceAccountName | trunc 52 | trimSuffix "-") -}}
 {{- if $validatorHookImagePullSecretName }}
 ---
 # Hook pull secret for validator job
@@ -79,6 +132,156 @@ roleRef:
   kind: ClusterRole
   name: {{ $validatorServiceAccountName }}
   apiGroup: rbac.authorization.k8s.io
+{{- if .Values.rightsizing.gpu.enabled }}
+---
+# Separate GPU bindings let preflight drop its privileges while the standard
+# validator is still running. Each role can revoke only its own binding.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $gpuProbeRoleName }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-6"
+    "helm.sh/hook-delete-policy": hook-succeeded,hook-failed,before-hook-creation
+rules:
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get", "list"]
+- apiGroups: ["node.k8s.io"]
+  resources: ["runtimeclasses"]
+  verbs: ["list"]
+- apiGroups: ["apiextensions.k8s.io"]
+  resources: ["customresourcedefinitions"]
+  verbs: ["get", "list"]
+- apiGroups: ["nvidia.com"]
+  resources: ["clusterpolicies", "gpuclusters", "nvidiadrivers"]
+  verbs: ["get", "list"]
+{{- if not (index .Values.gpu "kai-scheduler").enabled }}
+- apiGroups: ["scheduling.run.ai"]
+  resources: ["queues"]
+  verbs: ["list"]
+{{- end }}
+- apiGroups: ["kai.scheduler"]
+  resources: ["configs", "schedulingshards"]
+  verbs: ["get", "list"]
+- apiGroups: ["gpu-fractioning.kai.scheduler"]
+  resources: ["gpufractioningconfigs"]
+  verbs: ["get", "list"]
+- nonResourceURLs: ["/version"]
+  verbs: ["get"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["list"]
+{{- /* Only external DCGM needs access to live metrics. */}}
+{{- if $dcgm.external }}
+- apiGroups: [""]
+  resources: ["endpoints"]
+  resourceNames: [{{ $dcgm.serviceName | quote }}]
+  verbs: ["get"]
+- apiGroups: [""]
+  resources: ["pods/proxy"]
+  verbs: ["get"]
+{{- end }}
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["clusterrolebindings"]
+  resourceNames: [{{ $gpuProbeRoleName | quote }}]
+  verbs: ["delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $gpuProbeRoleName }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-6"
+    "helm.sh/hook-delete-policy": hook-succeeded,hook-failed,before-hook-creation
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "create", "delete"]
+- apiGroups: [""]
+  resources: ["pods/log"]
+  verbs: ["get"]
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["rolebindings"]
+  resourceNames: [{{ $gpuProbeRoleName | quote }}]
+  verbs: ["delete"]
+{{- range $role := list "Role" "ClusterRole" }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ $role }}Binding
+metadata:
+  name: {{ $gpuProbeRoleName }}
+  {{- if eq $role "Role" }}
+  namespace: {{ $.Release.Namespace }}
+  {{- end }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-6"
+    "helm.sh/hook-delete-policy": hook-succeeded,hook-failed,before-hook-creation
+subjects:
+- kind: ServiceAccount
+  name: {{ $validatorServiceAccountName }}
+  namespace: {{ $.Release.Namespace }}
+roleRef:
+  kind: {{ $role }}
+  name: {{ $gpuProbeRoleName }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $preflightName }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-6"
+    {{- $firstSetup := .Release.IsInstall }}
+    {{- if .Release.IsUpgrade }}
+      {{- /* Only an explicit false proves the previous release needed no inventory. */}}
+      {{- $previous := lookup "v1" "ConfigMap" .Release.Namespace (.Values.global.globalConfigName | default "global-config") }}
+      {{- $firstSetup = eq (dig "data" "gpu_inventory_required" "" $previous) "false" }}
+    {{- end }}
+    {{- if and $firstSetup (eq (include "kompass.gpuInventoryRequired" .) "true") }}
+    {{- /* Helm 3.19+ deletes successful hooks even when a later validator fails. Keep the marker until inventory exists. */}}
+    "helm.sh/hook-delete-policy": before-hook-creation
+    kompass.zesty.co/installing: {{ .Release.Name | quote }}
+    {{- else }}
+    "helm.sh/hook-delete-policy": hook-succeeded,before-hook-creation
+    {{- end }}
+data:
+  settings.json: |
+    {{- $fraction := index .Values.gpu "gpu-fractioning" | default dict }}
+    {{- $agent := $fraction.fractioningAgent | default dict }}
+    {{- $nriSocketPath := default "/var/run/nri/nri.sock" $agent.nriSocketPath }}
+    {{- /* Include only validation settings: never copy arbitrary chart values or credentials into a ConfigMap. */ -}}
+    {{- $operator := index .Values.gpu "gpu-operator" | default dict }}
+    {{- $operatorConfig := pick $operator "enabled" "version" }}
+    {{- range $operand := list "dcgmExporter" "nfd" "toolkit" "devicePlugin" "gfd" "migManager" "dcgm" }}
+      {{- $_ := set $operatorConfig $operand (pick (index $operator $operand | default dict) "enabled" "version") }}
+    {{- end }}
+    {{- $driver := $operator.driver | default dict }}
+    {{- $_ := set $operatorConfig "driver" (merge (pick $driver "enabled" "version") (dict "upgradePolicy" (pick ($driver.upgradePolicy | default dict) "autoUpgrade"))) }}
+    {{- $fractionConfig := pick $fraction "enabled" }}
+    {{- if $fraction.enabled }}
+      {{- $_ := set $fractionConfig "daemonTolerations" $fraction.daemonTolerations }}
+    {{- else }}
+      {{- $_ := set $fractionConfig "metricsNamespaces" (include "kompass.gpuMetricsNamespaces" . | fromJsonArray) }}
+    {{- end }}
+    {{- $gpuConfig := dict "gpu-operator" $operatorConfig "gpu-fractioning" $fractionConfig "kai-scheduler" (pick (index .Values.gpu "kai-scheduler" | default dict) "enabled") }}
+    {{- $validationConfig := pick .Values.validator.gpu "image" "imagePullPolicy" "nodeSelector" "nodeProbeTimeoutSeconds" "hookTimeoutSeconds" "apiTimeoutSeconds" }}
+    {{- $config := dict "releaseName" .Release.Name "namespace" .Release.Namespace "gpu" $gpuConfig "validation" $validationConfig "imagePullSecrets" $validatorImagePullSecrets "configMapName" $preflightName "probeBinding" $gpuProbeRoleName "nriSocketPath" $nriSocketPath }}
+    {{- if not (index .Values.gpu "kai-scheduler").enabled }}
+      {{- $_ := set $config "kai" (include "kompass.gpuKaiConfig" . | fromJson) }}
+    {{- end }}
+    {{- if $dcgm.external }}{{- $_ := set $config "dcgmDiscovery" $dcgm }}{{- end }}
+{{ $config | toPrettyJson | indent 4 }}
+  preflight.py: |
+{{ .Files.Get "files/gpu-preflight.py" | indent 4 }}
+{{- end }}
 ---
 # The validation job
 apiVersion: batch/v1
@@ -90,7 +293,14 @@ metadata:
     "helm.sh/hook": pre-install,pre-upgrade
     "helm.sh/hook-weight": "-5"  # Run after the service account is created
     "helm.sh/hook-delete-policy": hook-succeeded,before-hook-creation
+    {{- if .Values.rightsizing.gpu.enabled }}
+    # Helm 3.18+ prints regular-container logs in the invoking terminal on failure.
+    "helm.sh/hook-output-log-policy": hook-failed
+    {{- end }}
 spec:
+  {{- if .Values.rightsizing.gpu.enabled }}
+  activeDeadlineSeconds: {{ .Values.validator.gpu.hookTimeoutSeconds }}
+  {{- end }}
   ttlSecondsAfterFinished: 300  # Keep the job for 5 minutes after failure for debugging
   template:
     metadata:
@@ -105,6 +315,9 @@ spec:
 {{ toYaml $validatorResolvedPodLabels | nindent 8 }}
     spec:
       serviceAccountName: {{ $validatorServiceAccountName }}
+      {{- if and .Values.rightsizing.gpu.enabled (eq $validatorAutomountServiceAccountToken "false") }}
+      {{- fail "GPU preflight requires validator.automountServiceAccountToken=true (or inherit the Kubernetes default)" }}
+      {{- end }}
       {{- if ne $validatorAutomountServiceAccountToken "null" }}
       automountServiceAccountToken: {{ $validatorAutomountServiceAccountToken }}
       {{- end }}
@@ -135,7 +348,42 @@ spec:
       tolerations:
       {{- toYaml .Values.global.tolerations | nindent 8 }}
       {{- end }}
+      {{- if .Values.rightsizing.gpu.enabled }}
+      volumes:
+      - name: gpu-preflight
+        configMap:
+          name: {{ $preflightName }}
+      {{- end }}
       containers:
+      {{- if .Values.rightsizing.gpu.enabled }}
+      - name: gpu-preflight
+        image: {{ .Values.validator.gpu.image | quote }}
+        imagePullPolicy: {{ .Values.validator.gpu.imagePullPolicy }}
+        command: ["python3", "-B", "-u", "/gpu-preflight/preflight.py"]
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 10001
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 128Mi
+        volumeMounts:
+        - name: gpu-preflight
+          mountPath: /gpu-preflight
+          readOnly: true
+      {{- end }}
       - name: {{ $validatorServiceAccountName }}
         image: {{ include "kompass.validator.image" . | quote }}
         imagePullPolicy: {{ .Values.validator.image.pullPolicy | default "IfNotPresent" }}
@@ -147,23 +395,44 @@ spec:
         - /bin/bash
         - -c
         - |
-          # Check if global.storageClassName is set (not null and not empty string)
-          if [ "{{ .Values.global.storageClassName }}" != "~" ] && [ "{{ .Values.global.storageClassName }}" != "" ]; then
-            ##############################################################
-            # Validate StorageClass and AWS EBS CSI Driver installation  #
-            ##############################################################
-            echo "Validating StorageClass and AWS EBS CSI Driver installation..."
-            
-            # Check for expected storage class
-            STORAGE_CLASS_NAME="{{ .Values.victoriaMetrics.server.persistentVolume.storageClassName | default "ebs-sc" }}"
-            if kubectl get storageclass $STORAGE_CLASS_NAME &> /dev/null; then
+          {{- if has "" $storageClasses }}
+          echo "Checking for default storage class in the cluster..."
+          if ! STORAGE_CLASSES=$(kubectl get storageclass -o json); then
+            echo "❌ Failed to list StorageClasses"
+            exit 1
+          fi
+          # Match Kubernetes GetDefaultClass: newest first, then name ascending.
+          if ! DEFAULT_STORAGE_CLASS=$(printf '%s\n' "$STORAGE_CLASSES" | yq -p=json -r '
+            [.items[].metadata | select(
+              .annotations."storageclass.kubernetes.io/is-default-class" == "true" or
+              .annotations."storageclass.beta.kubernetes.io/is-default-class" == "true"
+            )] | sort_by(.creationTimestamp) | reverse |
+            .[0].creationTimestamp as $latest |
+            map(select(.creationTimestamp == $latest)) | sort_by(.name) | .[0].name // ""
+          '); then
+            echo "❌ Failed to resolve default StorageClass"
+            exit 1
+          fi
+          if [ -z "$DEFAULT_STORAGE_CLASS" ]; then
+            echo "❌ No default StorageClass found in the cluster"
+            echo "Please create a default StorageClass or set persistentVolume.storageClassName for each new VictoriaMetrics claim."
+            exit 1
+          fi
+          echo "✅ Found default StorageClass: $DEFAULT_STORAGE_CLASS"
+          {{- end }}
+
+          {{- with $storageClasses | uniq }}
+          echo "Validating StorageClass and AWS EBS CSI Driver installation..."
+          EBS_VALIDATED=false
+          for STORAGE_CLASS_NAME in{{ range . }} {{ if . }}{{ . | replace "'" "'\\''" | squote }}{{ else }}"$DEFAULT_STORAGE_CLASS"{{ end }}{{ end }}; do
+            if PROVISIONER=$(kubectl get storageclass "$STORAGE_CLASS_NAME" -o jsonpath='{.provisioner}') && [ -n "$PROVISIONER" ]; then
               echo "✅ StorageClass '$STORAGE_CLASS_NAME' exists"
-              
-              # Verify that the storage class uses the AWS EBS CSI provisioner
-              PROVISIONER=$(kubectl get storageclass $STORAGE_CLASS_NAME -o jsonpath='{.provisioner}')
               if [ "$PROVISIONER" = "ebs.csi.aws.com" ]; then
                 echo "✅ StorageClass uses AWS EBS CSI provisioner"
-                
+                if [ "$EBS_VALIDATED" = true ]; then
+                  continue
+                fi
+
                 # Check if the CSI driver is installed by looking for the CSIDriver object
                 if kubectl get csidriver ebs.csi.aws.com &> /dev/null; then
                   echo "✅ AWS EBS CSI Driver is installed"
@@ -204,33 +473,18 @@ spec:
                   printf '%s\n' "$OPENSHIFT_CLUSTER_VERSIONS"
                   exit 1
                 fi
-
+                EBS_VALIDATED=true
               else
                 echo "⚠️ StorageClass '$STORAGE_CLASS_NAME' uses provisioner '$PROVISIONER', instead of 'ebs.csi.aws.com'"
                 echo "Going to use existing non-EBS storage class"
                 # Continue without validation of the AWS EBS CSI driver components
               fi
             else
-              echo "❌ StorageClass '$STORAGE_CLASS_NAME' does not exist"
-              echo "Please create the required StorageClass with provisioner 'ebs.csi.aws.com'."
+              echo "❌ StorageClass '$STORAGE_CLASS_NAME' does not exist or its provisioner could not be read"
               exit 1
             fi
-          else
-            echo "⏩ Skipping AWS EBS CSI Driver validation - global.storageClassName is not set"
-
-            # Check for default storage class when global.storageClassName is not set
-            echo "Checking for default storage class in the cluster..."
-            DEFAULT_STORAGE_CLASS=$(kubectl get storageclass -o=jsonpath='{.items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")].metadata.name}')
-            
-            if [ -n "$DEFAULT_STORAGE_CLASS" ]; then
-              echo "✅ Found default StorageClass: $DEFAULT_STORAGE_CLASS"
-            else
-              echo "❌ No default StorageClass found in the cluster"
-              echo "⚠️ Without a default StorageClass or specified global.storageClassName, PVC creation may fail"
-              echo "Please create a default StorageClass or specify global.storageClassName in the values file"
-              exit 1
-            fi
-          fi
+          done
+          {{- end }}
 
           # Print empty line for better readability
           echo ""

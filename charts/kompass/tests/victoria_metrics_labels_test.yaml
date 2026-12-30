@@ -3,6 +3,7 @@ templates:
   - charts/victoriaMetrics/templates/server.yaml
   - charts/victoriaMetricsCluster/templates/vmselect-server.yaml
   - charts/victoriaMetricsCluster/templates/vminsert-server.yaml
+  - charts/victoriaMetricsCluster/templates/relabel-configmap.yaml
   - charts/victoriaMetricsCluster/templates/vmstorage-server.yaml
   - charts/victoriaMetricsCluster/templates/vmauth-server.yaml
   - charts/victoriaMetricsCluster/templates/vmauth-config.yaml

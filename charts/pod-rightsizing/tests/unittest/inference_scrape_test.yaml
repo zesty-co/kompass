@@ -1,0 +1,97 @@
+suite: InferenceScrapeConfig
+release:
+  name: ci
+  namespace: zesty-system
+templates:
+  - templates/config/custom-scrape.yaml
+tests:
+  - it: does not enable engine discovery just because its defaults are enabled
+    asserts:
+      - containsDocument:
+          kind: ConfigMap
+          name: kompass-vmagent-rightsizing-custom-scrape-config
+        not: true
+  - it: enables both engine jobs with the GPU stack without the metrics-only flag
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - matchRegex:
+          path: data["inference.yaml"]
+          pattern: 'job_name: vllm-auto'
+      - matchRegex:
+          path: data["inference.yaml"]
+          pattern: 'job_name: sglang-auto'
+      - matchRegex:
+          path: data["inference.yaml"]
+          pattern: 'scrape_interval: "30s"'
+      - notMatchRegex:
+          path: data["inference.yaml"]
+          pattern: 'metric_relabel_configs'
+  - it: enables both engine jobs in metrics-only mode
+    set:
+      gpuMetrics.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["inference.yaml"]
+          pattern: 'job_name: vllm-auto'
+      - matchRegex:
+          path: data["inference.yaml"]
+          pattern: 'job_name: sglang-auto'
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'job_name: dcgm-exporter'
+  - it: can disable automatic discovery while retaining customer rules
+    set:
+      gpu.enabled: true
+      gpuMetrics.vllm.autoDiscovery.enabled: false
+      gpuMetrics.sglang.autoDiscovery.enabled: false
+      gpuMetrics.vllm.scrapeConfigs:
+        - labels:
+            app: model-server
+          namespaces: [production]
+          portName: metrics
+          path: /custom-metrics
+          scheme: https
+          scrapeInterval: 15s
+          tlsConfig:
+            insecureSkipVerify: true
+    asserts:
+      - matchRegex:
+          path: data["inference.yaml"]
+          pattern: 'job_name: vllm-custom-1'
+      - notMatchRegex:
+          path: data["inference.yaml"]
+          pattern: 'job_name: .*auto'
+      - matchRegex:
+          path: data["inference.yaml"]
+          pattern: 'insecure_skip_verify: true'
+  - it: omits engine fragment when both auto-discovery and customer rules are absent
+    set:
+      gpu.enabled: true
+      gpuMetrics.vllm.autoDiscovery.enabled: false
+      gpuMetrics.sglang.autoDiscovery.enabled: false
+    asserts:
+      - isNull:
+          path: data["inference.yaml"]
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: gpu-pod-nvml-exporter
+  - it: rejects rules without a label or annotation selector
+    set:
+      gpu.enabled: true
+      gpuMetrics.vllm.scrapeConfigs:
+        - namespaces: [production]
+    asserts:
+      - failedTemplate:
+          errorMessage: gpuMetrics.vllm.scrapeConfigs[0] must define labels or annotations
+  - it: rejects simultaneous named and numeric ports
+    set:
+      gpu.enabled: true
+      gpuMetrics.sglang.scrapeConfigs:
+        - labels: {app: inference}
+          port: 30000
+          portName: metrics
+    asserts:
+      - failedTemplate:
+          errorMessage: gpuMetrics.sglang.scrapeConfigs[0] cannot set both port and portName

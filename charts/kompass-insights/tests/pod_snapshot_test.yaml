@@ -1,0 +1,40 @@
+suite: Insights Pod snapshot reporting
+templates:
+  - templates/deployment.yaml
+  - templates/configMap.yaml
+tests:
+  - it: keeps container environment fields by default
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BRIDGE_OMIT_POD_ENV, value: "false"}
+
+  - it: keeps container environment fields for explicit false
+    template: templates/deployment.yaml
+    set:
+      reductPodEnvFromSpec: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BRIDGE_OMIT_POD_ENV, value: "false"}
+
+  - it: requests omission only on the Insights Agent for boolean true
+    template: templates/deployment.yaml
+    set:
+      reductPodEnvFromSpec: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BRIDGE_OMIT_POD_ENV, value: "true"}
+      - notExists:
+          path: spec.template.spec.containers[1].env[?(@.name == "BRIDGE_OMIT_POD_ENV")]
+
+  - it: rejects the string true as an opt-in
+    template: templates/deployment.yaml
+    set:
+      reductPodEnvFromSpec: "true"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: BRIDGE_OMIT_POD_ENV, value: "false"}

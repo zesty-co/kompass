@@ -1,8 +1,28 @@
 {{- if and .Values.grafana.enabled .Values.grafana.deployDataSource}}
+{{- $namespace := .Release.Namespace -}}
+{{- $sidecar := .Values.grafana.sidecar.datasources -}}
+{{- if $sidecar.enabled -}}
+  {{- $grafana := include "grafana.namespace" .Subcharts.grafana -}}
+  {{- $watch := ($sidecar.env).NAMESPACE | default $grafana -}}
+  {{- with $sidecar.searchNamespace -}}
+    {{- /* Grafana templates the joined list in the subchart context for both init and sidecar modes. */ -}}
+    {{- $watch = tpl (join "," .) $.Subcharts.grafana | default $grafana -}}
+  {{- end -}}
+  {{- $watched := splitList "," $watch -}}
+  {{- if not (or (eq $watch "ALL") (has $namespace $watched)) -}}
+    {{- if not (has $grafana $watched) -}}
+      {{- fail (printf "grafana.sidecar.datasources.searchNamespace must include the release namespace (%s) or Grafana namespace (%s) to find the VictoriaMetrics datasource" $namespace $grafana) -}}
+    {{- end -}}
+    {{- $namespace = $grafana -}}
+  {{- end -}}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "name" . }}-grafana-datasource
+  {{- if ne $namespace .Release.Namespace }}
+  namespace: {{ $namespace | quote }}
+  {{- end }}
   labels:
     {{- include "kompass.labels" . | nindent 4 }}
     grafana_datasource: "1"

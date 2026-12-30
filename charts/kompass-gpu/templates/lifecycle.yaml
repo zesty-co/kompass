@@ -1,0 +1,277 @@
+{{- define "kompass.gpu.hookAnnotations" -}}
+annotations:
+  helm.sh/hook: {{ .phase }}
+  helm.sh/hook-weight: {{ .weight | quote }}
+  helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+{{- end -}}
+{{- $fullName := printf "%s-gpu-lifecycle" .Release.Name -}}
+{{- $name := $fullName -}}
+{{- if gt (len $fullName) 44 -}}
+{{- $name = printf "%s-%s" ($fullName | trunc 35 | trimSuffix "-") ($fullName | sha256sum | trunc 8) -}}
+{{- end -}}
+{{- $kai := index .Values "kai-scheduler" -}}
+{{- $fraction := index .Values "gpu-fractioning" -}}
+{{- $operator := index .Values "gpu-operator" -}}
+{{- if or $kai.enabled $fraction.enabled $operator.enabled -}}
+{{- $desired := list -}}
+{{- if $operator.enabled -}}
+{{- $desired = append $desired (include "kompass.gpu.manifest.policy" (index .Subcharts "gpu-operator") | fromYaml) -}}
+{{- end -}}
+{{- if $fraction.enabled -}}
+{{- $desired = append $desired (include "kompass.gpu.manifest.fraction" (index .Subcharts "gpu-fractioning") | fromYaml) -}}
+{{- end -}}
+{{- if $kai.enabled -}}
+{{- $ctx := index .Subcharts "kai-scheduler" -}}
+{{- range $doc := splitList "\n---" (include "kompass.gpu.manifest.queues" $ctx) -}}
+{{- $obj := fromYaml $doc -}}
+{{- if $obj.kind -}}{{- $desired = append $desired $obj -}}{{- end -}}
+{{- end -}}
+{{- $shard := include "kompass.gpu.manifest.shard" $ctx | fromYaml -}}
+{{- if $shard.kind -}}{{- $desired = append $desired $shard -}}{{- end -}}
+{{- $desired = append $desired (include "kai-scheduler.kai-config" $ctx | fromYaml) -}}
+{{- end -}}
+{{- $config := dict "release" .Release.Name "namespace" .Release.Namespace "inventoryName" $name "timeout" .Values.lifecycle.timeoutSeconds "desired" $desired "components" (dict "kai" $kai.enabled "fraction" $fraction.enabled "operator" $operator.enabled) -}}
+{{- if $kai.enabled -}}
+{{- $_ := set $config "reservationNamespace" (index .Subcharts "kai-scheduler").Values.global.resourceReservation.namespace -}}
+{{- end -}}
+{{- $operands := include "kompass.gpu.operands" (dict "desired" $desired "chart" .) | fromYamlArray -}}
+{{- $_ := set $config "operands" $operands -}}
+{{- $leases := list -}}
+{{- if $operator.enabled }}{{ $leases = append $leases "53822513.nvidia.com" }}{{ end -}}
+{{- if $kai.enabled }}{{ $leases = append $leases "41fce092.run.ai" }}{{ end -}}
+{{- if $fraction.enabled }}{{ $leases = append $leases "gpu-fractioning.kai.scheduler" }}{{ end -}}
+{{- $_ := set $config "leases" $leases -}}
+{{- $_ := set $config "preflightName" (printf "%s-gpu-preflight" .Release.Name | trunc 63 | trimSuffix "-") -}}
+{{- /* Share the script across hooks. Each operation gets its own permissions. */ -}}
+{{- $phases := dict
+      "preflight" "pre-install,pre-upgrade"
+      "reconcile" "post-install,post-upgrade"
+      "cleanup" "pre-delete"
+      "verify" "post-delete" -}}
+{{- $allPhases := values $phases | sortAlpha | join "," -}}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-code
+  namespace: {{ .Release.Namespace }}
+  {{- include "kompass.gpu.hookAnnotations" (dict "phase" $allPhases "weight" -110) | nindent 2 }}
+data:
+  config.json: {{ $config | toJson | quote }}
+  lifecycle.py: |
+{{ .Files.Get "files/lifecycle.py" | indent 4 }}
+{{- range $mode, $phase := $phases }}
+{{- /* Grant lifecycle access only after kompass-validation (-5) passes. */}}
+{{- $preflight := eq $mode "preflight" }}
+{{- $weight := ternary -4 -110 $preflight }}
+{{- $write := eq $mode "reconcile" }}
+{{- $cleanup := eq $mode "cleanup" }}
+{{- $verify := eq $mode "verify" }}
+{{- $rootVerbs := list "get" }}
+{{- if not $verify }}{{ $rootVerbs = append $rootVerbs "list" }}{{ end }}
+{{- if $write }}{{ $rootVerbs = concat $rootVerbs (list "create" "update") }}{{ end }}
+{{- if $cleanup }}{{ $rootVerbs = append $rootVerbs "delete" }}{{ end }}
+{{- /* Only the pre-delete account can use the reservation namespace binding. */}}
+{{- $account := ternary (printf "%s-cleanup" $name) $name $cleanup }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account }}
+  namespace: {{ $.Release.Namespace }}
+  {{- include "kompass.gpu.hookAnnotations" (dict "phase" $phase "weight" $weight) | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-{{ $.Release.Namespace }}
+  {{- include "kompass.gpu.hookAnnotations" (dict "phase" $phase "weight" (add $weight 1)) | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-{{ $.Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $account }}
+    namespace: {{ $.Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  {{- include "kompass.gpu.hookAnnotations" (dict "phase" $phase "weight" (add $weight 1)) | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $account }}
+    namespace: {{ $.Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-{{ $.Release.Namespace }}
+  {{- include "kompass.gpu.hookAnnotations" (dict "phase" $phase "weight" $weight) | nindent 2 }}
+rules:
+  {{- if $fraction.enabled }}
+  - apiGroups: ["gpu-fractioning.kai.scheduler"]
+    resources: ["gpufractioningconfigs"]
+    verbs: {{ $rootVerbs | toJson }}
+  {{- end }}
+  {{- if $kai.enabled }}
+  - apiGroups: ["kai.scheduler"]
+    resources: ["configs", "schedulingshards"]
+    verbs: {{ $rootVerbs | toJson }}
+  - apiGroups: ["scheduling.run.ai"]
+    resources: ["queues"]
+    verbs: {{ ternary $rootVerbs (without $rootVerbs "list") $cleanup | toJson }}
+  {{- end }}
+  {{- if $operator.enabled }}
+  - apiGroups: ["nvidia.com"]
+    resources: ["clusterpolicies"]
+    verbs: {{ $rootVerbs | toJson }}
+  {{- if not (or $cleanup $verify) }}
+  # The operator deletes Kata RuntimeClasses by label, regardless of name.
+  - apiGroups: ["node.k8s.io"]
+    resources: ["runtimeclasses"]
+    verbs: ["list"]
+  {{- end }}
+  {{- if not $verify }}
+  - apiGroups: ["nvidia.com"]
+    resources: ["gpuclusters", "nvidiadrivers"]
+    verbs: ["list"]
+  {{- end }}
+  {{- end }}
+  {{- if $cleanup }}
+  # Active consumers may run in any namespace.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  {{- end }}
+  {{- include "kompass.gpu.operandRules" (dict "operands" $operands "namespace" $.Release.Namespace "cluster" true) | nindent 2 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  {{- include "kompass.gpu.hookAnnotations" (dict "phase" $phase "weight" $weight) | nindent 2 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ $name | quote }}]
+    verbs: ["get", "update"{{ if $verify }}, "delete"{{ end }}]
+  {{- if or $preflight $cleanup $verify }}
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ $config.preflightName | quote }}]
+    verbs: ["get"{{ if or $preflight $verify }}, "delete"{{ end }}]
+  {{- end }}
+  {{- if or $write $preflight }}
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  {{- end }}
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: {{ $leases | toJson }}
+    verbs: ["get"{{ if $verify }}, "delete"{{ end }}]
+  {{- if $operator.enabled }}
+  # Driver Toolkit and precompiled drivers generate version-specific names.
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    verbs: {{ if $verify }}["get"]{{ else if $cleanup }}["get", "list"]{{ else }}["list"]{{ end }}
+  {{- end }}
+  {{- if $cleanup }}
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["list"]
+  {{- end }}
+  {{- if or $cleanup $verify }}
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "controllerrevisions"]
+    verbs: ["get"{{ if $cleanup }}, "list"{{ end }}]
+  {{- end }}
+  {{- include "kompass.gpu.operandRules" (dict "operands" $operands "namespace" $.Release.Namespace "cluster" false) | nindent 2 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}-{{ $mode }}
+  namespace: {{ $.Release.Namespace }}
+  annotations:
+    helm.sh/hook: {{ $phase }}
+    helm.sh/hook-weight: {{ ternary "-2" "-100" $preflight | quote }}
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ $.Values.lifecycle.timeoutSeconds }}
+  template:
+    spec:
+      serviceAccountName: {{ $account }}
+      restartPolicy: Never
+      nodeSelector: {{ $.Values.lifecycle.nodeSelector | toJson }}
+      tolerations: {{ $.Values.lifecycle.tolerations | toJson }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: lifecycle
+          image: {{ $.Values.lifecycle.image | quote }}
+          command: ["python3", "-B", "/code/lifecycle.py", {{ $mode | quote }}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: code
+              mountPath: /code
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: {{ $name }}-code
+{{- end }}
+{{- if $kai.enabled }}
+# Install alongside the KAI namespace. It may not exist on a failed first
+# install, so pre-delete hooks must not create resources there.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-reservations
+  namespace: {{ $config.reservationNamespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-reservations
+  namespace: {{ $config.reservationNamespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-reservations
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-cleanup
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- else if lookup "v1" "ConfigMap" .Release.Namespace $name }}
+{{- fail "GPU lifecycle inventory still exists. Uninstall the managed GPU stack before switching to fully external components." }}
+{{- end }}

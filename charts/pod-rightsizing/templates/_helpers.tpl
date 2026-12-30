@@ -1,3 +1,8 @@
+{{/* GPU stack enablement includes collection; metrics-only installs remain supported. */}}
+{{- define "pod-rightsizing.gpuMetrics.enabled" -}}
+{{- or (and .Values.gpu .Values.gpu.enabled) (and .Values.gpuMetrics .Values.gpuMetrics.enabled) | default false -}}
+{{- end -}}
+
 {{/*
 Expand the name of the chart.
 */}}
@@ -218,6 +223,9 @@ the user-provided ordered list; generated auto-discovery jobs are never added.
 {{- $jvmMetrics := .Values.jvmMetrics | default dict -}}
 {{- $normalizedConfigs := list -}}
 {{- range $index, $scrapeConfig := ($jvmMetrics.scrapeConfigs | default list) -}}
+{{- if $jvmMetrics.enabled -}}
+{{- include "pod-rightsizing.validateScrapeConfig" (dict "rule" $scrapeConfig "key" (printf "jvmMetrics.scrapeConfigs[%d]" $index)) -}}
+{{- end -}}
 {{- $normalized := deepCopy $scrapeConfig -}}
 {{- $_ := set $normalized "sourceIndex" $index -}}
 {{- range $field := list "labels" "annotations" -}}

@@ -1,0 +1,20 @@
+apiVersion: v2
+name: kompass-gpu
+description: Remote KAI NvFractions dependencies for the Kompass release
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.28.0-0"
+dependencies:
+  - name: kai-scheduler
+    version: v0.19.0
+    repository: oci://ghcr.io/kai-scheduler/kai-scheduler
+    condition: kai-scheduler.enabled
+  - name: gpu-fractioning
+    version: v0.1.8
+    repository: oci://ghcr.io/kai-scheduler
+    condition: gpu-fractioning.enabled
+  - name: gpu-operator
+    version: v26.7.1
+    repository: oci://nvcr.io/nvidia/cloud-native-charts
+    condition: gpu-operator.enabled

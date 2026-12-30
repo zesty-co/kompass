@@ -102,6 +102,78 @@ spec:
                         desiredMemory:
                           format: int64
                           type: integer
+                        gpu:
+                          description: GPU targets preserve current configured values
+                            separately from desired values.
+                          properties:
+                            desiredKVCacheBytes:
+                              description: Desired engine KV-cache target, in bytes.
+                              format: int64
+                              minimum: 1
+                              type: integer
+                            desiredMaxTotalTokens:
+                              description: Desired SGLang token limit.
+                              format: int64
+                              minimum: 1
+                              type: integer
+                            desiredMemFractionStatic:
+                              description: |-
+                                SGLang static-memory fraction used to calculate desired VRAM. Applied with
+                                the token limit so the engine uses the same budget as the recommender.
+                                Optional for compatibility with stored Actions; SGLang application requires it.
+                              exclusiveMinimum: true
+                              maximum: 1
+                              minimum: 0
+                              type: number
+                            desiredVRAMBytes:
+                              description: Desired GPU memory request and limit, in
+                                bytes.
+                              format: int64
+                              minimum: 1
+                              type: integer
+                            engine:
+                              description: Engine classified for this container.
+                              enum:
+                              - vllm
+                              - sglang
+                              - generic
+                              type: string
+                            requestKVCacheBytes:
+                              description: Current configured engine KV-cache request,
+                                in bytes.
+                              format: int64
+                              minimum: 0
+                              type: integer
+                            requestMaxTotalTokens:
+                              description: Current configured SGLang token limit.
+                              format: int64
+                              minimum: 0
+                              type: integer
+                            requestVRAMBytes:
+                              description: Current configured GPU memory request,
+                                in bytes.
+                              format: int64
+                              minimum: 0
+                              type: integer
+                          required:
+                          - desiredVRAMBytes
+                          - engine
+                          type: object
+                          x-kubernetes-validations:
+                          - message: vLLM GPU targets require desiredKVCacheBytes
+                              and do not support SGLang token fields
+                            rule: 'self.engine == ''vllm'' ? has(self.desiredKVCacheBytes)
+                              && !has(self.requestMaxTotalTokens) && !has(self.desiredMaxTotalTokens)
+                              && !has(self.desiredMemFractionStatic) : true'
+                          - message: SGLang GPU targets require desiredKVCacheBytes
+                              and desiredMaxTotalTokens
+                            rule: 'self.engine == ''sglang'' ? has(self.desiredKVCacheBytes)
+                              && has(self.desiredMaxTotalTokens) : true'
+                          - message: Generic GPU targets support VRAM only
+                            rule: 'self.engine == ''generic'' ? !has(self.requestKVCacheBytes)
+                              && !has(self.desiredKVCacheBytes) && !has(self.requestMaxTotalTokens)
+                              && !has(self.desiredMaxTotalTokens) && !has(self.desiredMemFractionStatic)
+                              : true'
                         limitCPU:
                           type: number
                         limitMemory:
@@ -197,7 +269,12 @@ spec:
                         - AppList
                         - Selector
                         - Annotation
+                        - WorkloadProperties
                         type: string
+                      isDynamic:
+                        description: IsDynamic reports whether the currently selected
+                          policy is dynamic.
+                        type: boolean
                       policyName:
                         type: string
                     type: object
@@ -213,7 +290,12 @@ spec:
                         - AppList
                         - Selector
                         - Annotation
+                        - WorkloadProperties
                         type: string
+                      isDynamic:
+                        description: IsDynamic reports whether the currently selected
+                          policy is dynamic.
+                        type: boolean
                       policyName:
                         type: string
                     type: object

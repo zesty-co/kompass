@@ -37,6 +37,7 @@ cxLogging:
 global:
   readScope: cluster
   # supportedKinds, additionalSupportedKinds, and supportedKindsSecretName are required from the parent chart.
+  # Lists configure RBAC only; the Secret name preserves Guardian's named get permission.
   license:
     secretName: kompass-license
     documentKey: kompass_license
@@ -107,7 +108,7 @@ actionTaker:
   name: "action-taker"
   image:
     name: "/pod-rightsizing/action-taker"
-    tag: "v0.10.1"
+    tag: "v0.11.0"
   resources:
     requests:
       cpu: 100m
@@ -136,11 +137,16 @@ guardian:
       type: RuntimeDefault
   image:
     name: "/pod-rightsizing/guardian"
-    tag: "v0.10.1"
+    tag: "v0.11.0"
   resources:
     requests:
       cpu: 100m
       memory: 128Mi
+# Image copied into positively identified vLLM Pods by the Action Taker webhook.
+vllmMetadata:
+  image:
+    name: "/pod-rightsizing/vllm-metadata-init"
+    tag: "v0.11.0"
 config:
   resourceIdsQueryChunkSize: 50
   chunkProcessingSize: 100
@@ -169,7 +175,6 @@ config:
   kompassWorkloadsRightsizing:
     enabled: false
   actionInformerDebounceDuration: 500ms
-  reportSnapshotEnabled: false
   clusterActionListReportingEnabled: false
 recommendationsMaker:
   # fullnameOverride: ""
@@ -206,7 +211,7 @@ recommendationsMaker:
   name: "recommendations-maker"
   image:
     name: "/pod-rightsizing/recommendations-maker"
-    tag: "v0.10.1"
+    tag: "v0.11.0"
     args:
   port: 8088
   resources:
@@ -243,7 +248,7 @@ metricsExporter:
   #     type: RuntimeDefault
   image:
     name: "/pod-rightsizing/metrics-exporter"
-    tag: "v0.10.1"
+    tag: "v0.11.0"
     args:
   resources:
     requests:
@@ -283,14 +288,66 @@ bridgeDataExporter:
   #     type: RuntimeDefault
   image:
     name: "/pod-rightsizing/bridge-data-exporter"
-    tag: "v0.10.1"
+    tag: "v0.11.0"
     args:
   resources:
     requests:
       cpu: 100m
       memory: 128Mi
-gpuMetrics:
+# Under the Kompass umbrella this is rightsizing.gpu.enabled.
+# The umbrella installs the GPU stack and owns its DCGM scrape job.
+gpu:
   enabled: false
+  # Set to true when the parent chart renders the GPU ConfigMap.
+  externalConfig: false
+  detector:
+    vllm:
+      images: [vllm]
+      commands: ["vllm serve", "vllm.entrypoints"]
+    sglang:
+      images: [sglang]
+      commands: ["sglang.launch_server"]
+    generic:
+      images: [pytorch/pytorch, nvidia/pytorch, pytorch/torchserve, tensorflow/tensorflow, tensorflow/serving, ollama/ollama]
+      commands: [torchserve, tensorflow_model_server, "ollama serve"]
+  recommendation:
+    buffer: "0.30"
+    # Relative values are ratios. Increases require any one condition;
+    # decreases require both. These thresholds filter Actions, not variants.
+    increaseMinRelative: "0.05"
+    increaseMinAbsolute: 4Gi
+    increaseKVUsageThreshold: "0.95"
+    decreaseMinRelative: "0.10"
+    decreaseMinAbsolute: 1Gi
+  # For script launches, name an existing inline container env var that the script
+  # passes to the engine flag. Leave empty to disable this fallback.
+  engineScriptEnv:
+    # Value passed to --kv-cache-memory-bytes (bytes).
+    vllm: ""
+    # Value passed to --max-total-tokens (tokens).
+    sglang: ""
+    # Value passed to --mem-fraction-static (fraction in (0, 1]).
+    sglangMemFractionStatic: ""
+gpuMetrics:
+  # Opt in to metrics-only collection without enabling the umbrella GPU stack.
+  # gpu.enabled=true always enables collection, even when this is false.
+  enabled: false
+  # Engine scraping follows gpu.enabled or the metrics-only enabled flag above.
+  # Custom rules take precedence over automatic discovery, in list order.
+  vllm:
+    autoDiscovery:
+      enabled: true
+      # Optional: namespaces OR namespacesToExclude; omit for all namespaces.
+      # Defaults: port 8000, path /metrics, scheme http, scrapeInterval 30s.
+    scrapeConfigs: []
+  sglang:
+    autoDiscovery:
+      enabled: true
+      # Defaults: port 30000, path /metrics, scheme http, scrapeInterval 30s.
+    scrapeConfigs: []
+  # Rules support labels, annotations, namespaces/namespacesToExclude,
+  # port/portName, path, scheme, scrapeInterval, tlsConfig.insecureSkipVerify.
+  # See docs/GPU_INFERENCE_METRICS_SETUP.md for selectors and precedence.
   dcgmExporter:
     # Labels used to discover the customer-managed DCGM Exporter pods.
     podSelector:

@@ -75,7 +75,9 @@ Create image reference
 {{- with .Values.global.zestyImageRegistry -}}
 {{- $repository = printf "%s/%s" (trimSuffix "/" .) (regexReplaceAll `^([^/]*[.:][^/]*|localhost)/` $repository "") -}}
 {{- end -}}
-{{ $repository }}:{{ default .Chart.AppVersion .Values.image.tag  }}
+{{- $ref := printf "%s:%v" $repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- $locks := index (.Chart.Annotations | default dict) "zesty.co/staging-images" | default "{}" | mustFromJson -}}
+{{- $ref }}{{ with index $locks $ref }}@{{ . }}{{ end -}}
 {{- end }}
 
 {{- define "kompass-pod-placement.webhook.certificateName" -}}

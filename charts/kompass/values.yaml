@@ -1,5 +1,6 @@
 # -- Global values that are applied across multiple components of the Kompass chart.
 # These values often use YAML anchors (&anchorName) to define a value once and reuse it (*anchorName) elsewhere.
+
 global:
   # -- (string) Registry override for Insights, Manager, Pod Placement, Bridge, and validator/cluster-ID hook images.
   zestyImageRegistry: ""
@@ -117,20 +118,14 @@ global:
   kwok:
     # -- (bool) Enable scraping metrics from fake KWOK nodes.
     enabled: false
-  # -- (string) Overrides the name of the VictoriaMetrics VM Auth service.
-  # This value is referenced by the YAML anchor '&vmName'.
-  # IMPORTANT: If you change this value, you MUST also update 'victoriaMetricsRemoteUrl'
-  # and 'victoriaMetricsRemoteWriteUrl' below to reflect the new service name.
-  victoriaMetricsNameOverride: &vmName kompass-victoria-metrics-auth
-  # -- (string) The internal cluster URL for VictoriaMetrics query access via VMAuth.
-  # This value is referenced by the YAML anchor '&vmRemoteUrl'.
-  # VMAuth will route to either VM Single or VM Cluster based on victoriaMetricsAuth.useSingle.
-  # It typically depends on 'victoriaMetricsNameOverride'.
+  # -- (string) VMAuth Service name. If you rename it, update both URLs and the clients below.
+  # See "VictoriaMetrics client endpoints" in README.md for a complete override.
+  victoriaMetricsNameOverride: kompass-victoria-metrics-auth
+  # -- (string) Query URL for clients, including vmalert's datasource and remote read.
+  # If clients span namespaces, qualify both hostnames. YAML aliases only share defaults.
   victoriaMetricsRemoteUrl: &vmRemoteUrl http://kompass-victoria-metrics-auth:8427
-  # -- (string) The internal cluster URL for VictoriaMetrics remote write endpoint via VMAuth.
-  # This value is referenced by the YAML anchor '&vmRemoteWritePrometheusUrl'.
-  # VMAuth will route to either VM Single or VM Cluster based on victoriaMetricsAuth.useSingle.
-  # It typically depends on 'victoriaMetricsNameOverride'.
+  # -- (string) Full Prometheus write URL for victoriaMetricsAgent.remoteWrite[].url.
+  # Unless remoteWrite.disablePathAppend is true, omit /api/v1/write from victoriaMetricsAlert.server.remote.write.url.
   victoriaMetricsRemotePrometheusWriteUrl: &vmRemoteWritePrometheusUrl http://kompass-victoria-metrics-auth:8427/api/v1/write
   # -- (string) The default storage class name for persistent volumes.
   # Set to a specific storage class name or leave as null (~) to use cluster default.
@@ -267,6 +262,18 @@ global:
     # -- (string) global configmap name
   globalConfigName: global-config
 validator:
+  gpu:
+    # -- Image with Python 3.11+ (standard library only); also used for temporary node probes.
+    image: docker.io/library/python:3.13-slim-bookworm
+    imagePullPolicy: IfNotPresent
+    # -- GPU node labels. Empty uses existing NVIDIA GPU/PCI labels or reported GPU capacity.
+    # Required on fresh GPU pools without NVIDIA discovery labels yet (for example {pool: gpu}).
+    nodeSelector: {}
+    # -- Shared deadline for GPU-node probes, including scheduling and image pulls.
+    nodeProbeTimeoutSeconds: 180
+    # -- (int) Total GPU validator Job deadline, including image pulls and API calls.
+    hookTimeoutSeconds: 600
+    apiTimeoutSeconds: 15
   image:
     registry: 672188301118.dkr.ecr.eu-west-1.amazonaws.com/docker-hub/bitnami
     repository: kubectl
@@ -359,6 +366,15 @@ rightsizing:
     customReplicaAggregationMethodsOverride: {}
     kompassWorkloadsRightsizing:
       enabled: true
+  # Opt in to the single-release KAI NvFractions stack and GPU data collection.
+  # See docs/gpu-fractioning.md.
+  gpu:
+    enabled: false
+    # Spoke renders the Rightsizing GPU ConfigMap with the KAI settings.
+    externalConfig: true
+    # Optional external KAI leaf queue for unlabeled workloads. Defaults to
+    # default-queue. The queue and its parents must have GPU quota.
+    defaultQueue: ""
 disk:
   # -- (bool) Enable or disable the Zesty disk optimization feature components.
   enabled: false
@@ -373,6 +389,15 @@ victoriaMetrics:
   serviceAccount:
     name: kompass-victoria-metrics
   server:
+    # Keep the bucket count in sync with the Action Taker dynamic policy reader.
+    relabel:
+      enabled: true
+      config: &dynamicPolicyBucketRules
+        - if: 'kompass_dynamic_policy_recommendation{resource_id!=""}'
+          action: hashmod
+          source_labels: [resource_id]
+          modulus: 256
+          target_label: recommendation_bucket
     env:
       - name: GOMAXPROCS
         value: "2"
@@ -471,6 +496,9 @@ victoriaMetricsCluster:
         memory: 896Mi
         cpu: 689m
   vminsert:
+    relabel:
+      enabled: true
+      config: *dynamicPolicyBucketRules
     env:
       - name: GOMAXPROCS
         value: "4"
@@ -681,6 +709,7 @@ metricsScrapeFilters:
       - kube_pod_created
       - kube_pod_status_ready_time
       - kube_node_status_allocatable
+      - kube_node_labels
     prefixes:
       - kompass_rs_
 victoriaMetricsAgent:
@@ -812,7 +841,7 @@ victoriaMetricsAuth:
     app.kubernetes.io/part-of: kompass
   # Set to `true` to use VM Single, set to `false` to use VM Cluster.
   useSingle: true
-  fullnameOverride: *vmName
+  fullnameOverride: '{{ .helm.Values.global.victoriaMetricsNameOverride }}'
   secretName: kompass-vmauth-config
   extraArgs:
     configCheckInterval: 1m
@@ -889,6 +918,8 @@ kubeStateMetrics:
   fullnameOverride: kompass-kube-state-metrics
   extraArgs:
     - --metric-annotations-allowlist=pods=[*]
+    # GPU dashboard pool selection and sharing mode; retain only these node labels.
+    - --metric-labels-allowlist=nodes=[karpenter.sh/nodepool,eks.amazonaws.com/nodegroup,cloud.google.com/gke-nodepool,kubernetes.azure.com/agentpool,pool,nvidia.com/gpu.sharing-strategy,nvidia.com/mig.strategy]
   actionCustomResourceVersion: &actionCustomResourceVersion v1alpha1
   customResourceState:
     enabled: true
@@ -943,6 +974,22 @@ kubeStateMetrics:
                     path:
                       - metadata
                       - generation
+              - name: action_rightsizing_active_since_timestamp_seconds
+                help: "Start of the current rightsizing activation, in Unix seconds"
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status, activations, rightsizing, activeSince]
+              - name: action_condition
+                help: "Current Action condition and reason; true is 1 and false is 0"
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status, conditions]
+                    labelsFromPath:
+                      condition: [type]
+                      reason: [reason]
+                    valueFrom: [status]
           - groupVersionKind:
               group: rightsizing.kompass.zesty.co
               kind: ClusterAction
@@ -986,16 +1033,54 @@ kubeStateMetrics:
                     path:
                       - metadata
                       - generation
+              - name: action_rightsizing_active_since_timestamp_seconds
+                help: "Start of the current rightsizing activation, in Unix seconds"
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status, activations, rightsizing, activeSince]
+              - name: action_condition
+                help: "Current Action condition and reason; true is 1 and false is 0"
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status, conditions]
+                    labelsFromPath:
+                      condition: [type]
+                      reason: [reason]
+                    valueFrom: [status]
+          # Originals are already persisted by rightsizing. Export optional fields
+          # as quantities; missing GPU originals must remain absent, never zero.
+          - groupVersionKind:
+              group: rightsizing.kompass.zesty.co
+              kind: InitialValues
+              version: *actionCustomResourceVersion
+            metricNamePrefix: kompass_rs
+            labelsFromPath:
+              namespace: [metadata, namespace]
+              workload_name: [spec, workload, name]
+              workload_kind: [spec, workload, kind]
+            errorLogV: 10
+            metrics:
+              - name: initial_gpu_memory_request_bytes
+                help: "Original GPU memory request in bytes per workload container, from InitialValues"
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [spec, containers]
+                    labelFromKey: container
+                    valueFrom: [gpu, vramRequest]
   rbac:
-    # Required for Action and ClusterAction CRD scraping by kube-state-metrics customResourceState.
+    # Required for Action, ClusterAction and InitialValues CRD scraping by kube-state-metrics customResourceState.
     # If kubeStateMetrics.enabled=false, grant this list/watch permission to your
-    # external kube-state-metrics for rightsizing.kompass.zesty.co actions and clusteractions.
+    # external kube-state-metrics for rightsizing.kompass.zesty.co actions, clusteractions and initialvalues.
     extraRules:
       - apiGroups:
           - rightsizing.kompass.zesty.co
         resources:
           - actions
           - clusteractions
+          - initialvalues
         verbs:
           - list
           - watch
@@ -1120,8 +1205,8 @@ kompass-bridge:
     repository: zesty-k8s/kompass-bridge
     # -- (string) Image tag. When empty, falls back to .Chart.AppVersion.
     # This chart requires a Bridge image supporting license-backed Kafka configuration;
-    # main releases pin the newest published RC or stable Bridge release before packaging.
-    tag: v0.4.1
+    # main releases pin the newest tagged Bridge image from staging ECR before packaging.
+    tag: "v0.4.2"
     # -- (string) Image pull policy.
     pullPolicy: Always
   # -- Actor cleanup requires a Bridge image containing the cleanup controller.

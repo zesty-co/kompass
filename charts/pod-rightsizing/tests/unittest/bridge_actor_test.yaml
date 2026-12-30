@@ -6,6 +6,7 @@ templates:
   - templates/action-taker/action-taker.yaml
   - templates/action-taker/action-taker-service.yaml
   - templates/config/pilotConfigmap.yaml
+  - templates/action-taker/role.yaml
   - templates/recommendations-maker/recommendations-maker.yaml
 tests:
   - it: renders default bridge actor port for action-taker

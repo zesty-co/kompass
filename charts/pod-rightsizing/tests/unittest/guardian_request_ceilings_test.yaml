@@ -6,6 +6,7 @@ templates:
   - templates/action-taker/action-taker.yaml
   - templates/recommendations-maker/recommendations-maker.yaml
   - templates/config/pilotConfigmap.yaml
+  - templates/action-taker/role.yaml
   - templates/bridge-data-exporter/gpu-pod-nvml-exporter.yaml
   - templates/guardian/guardian.yaml
   - templates/guardian/configmap.yaml

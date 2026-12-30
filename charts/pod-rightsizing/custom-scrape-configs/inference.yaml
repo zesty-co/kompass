@@ -1,0 +1,113 @@
+{{- if eq (include "pod-rightsizing.gpuMetrics.enabled" .) "true" }}
+{{- range $engine := list "vllm" "sglang" }}
+{{- if and (hasKey $.Values.gpuMetrics $engine) (not (kindIs "map" (get $.Values.gpuMetrics $engine))) }}
+{{- fail (printf "gpuMetrics.%s must be a map" $engine) }}
+{{- end }}
+{{- $config := get $.Values.gpuMetrics $engine | default dict }}
+{{- if and (hasKey $config "autoDiscovery") (not (kindIs "map" $config.autoDiscovery)) }}
+{{- fail (printf "gpuMetrics.%s.autoDiscovery must be a map" $engine) }}
+{{- end }}
+{{- $automatic := $config.autoDiscovery | default dict }}
+{{- if and (hasKey $automatic "enabled") (not (kindIs "bool" $automatic.enabled)) }}{{ fail (printf "gpuMetrics.%s.autoDiscovery.enabled must be a boolean" $engine) }}{{ end }}
+{{- $rules := list }}
+{{- if and (hasKey $config "scrapeConfigs") (not (kindIs "slice" $config.scrapeConfigs)) }}{{ fail (printf "gpuMetrics.%s.scrapeConfigs must be a list" $engine) }}{{ end }}
+{{- range $index, $rule := ($config.scrapeConfigs | default list) }}
+{{- include "pod-rightsizing.inference.validateRule" (dict "rule" $rule "key" (printf "gpuMetrics.%s.scrapeConfigs[%d]" $engine $index) "automatic" false) }}
+{{- $normalized := deepCopy $rule }}
+{{- $_ := set $normalized "automatic" false }}
+{{- $_ := set $normalized "name" (printf "custom-%d" (add $index 1)) }}
+{{- $rules = append $rules $normalized }}
+{{- end }}
+{{- if or (not (hasKey $automatic "enabled")) $automatic.enabled }}
+{{- include "pod-rightsizing.inference.validateRule" (dict "rule" $automatic "key" (printf "gpuMetrics.%s.autoDiscovery" $engine) "automatic" true) }}
+{{- $normalized := deepCopy $automatic }}
+{{- $_ := set $normalized "automatic" true }}
+{{- $_ := set $normalized "name" "auto" }}
+{{- $rules = append $rules $normalized }}
+{{- end }}
+{{- range $index, $rule := $rules }}
+- job_name: {{ printf "%s-%s" $engine $rule.name }}
+  scrape_interval: {{ $rule.scrapeInterval | default "30s" | quote }}
+  metrics_path: {{ $rule.path | default "/metrics" | quote }}
+  scheme: {{ $rule.scheme | default "http" | quote }}
+  {{- with $rule.tlsConfig }}
+  tls_config:
+    insecure_skip_verify: {{ .insecureSkipVerify | default false }}
+  {{- end }}
+  kubernetes_sd_configs:
+    - role: pod
+      {{- with $rule.namespaces }}
+      namespaces:
+        names: {{ toJson . }}
+      {{- end }}
+  relabel_configs:
+    - source_labels: [__meta_kubernetes_pod_phase]
+      regex: Running
+      action: keep
+    - source_labels: [__meta_kubernetes_pod_container_init]
+      regex: "true"
+      action: drop
+    - source_labels: [__meta_kubernetes_pod_ip]
+      regex: ".+"
+      action: keep
+    {{- include "pod-rightsizing.inference.selection" (dict "rules" $rules "engine" $engine) | nindent 4 }}
+    - source_labels: [__tmp_inference_selected]
+      regex: {{ toString (add $index 1) | quote }}
+      action: keep
+    {{- if not (hasKey $rule "path") }}
+    - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+      regex: "(/.*)"
+      target_label: __metrics_path__
+    {{- end }}
+    {{- if not (hasKey $rule "scheme") }}
+    - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scheme]
+      regex: "(https?)"
+      target_label: __scheme__
+    {{- end }}
+    {{- if $rule.portName }}
+    - source_labels: [__meta_kubernetes_pod_container_port_name]
+      regex: {{ regexQuoteMeta $rule.portName | quote }}
+      action: keep
+    - source_labels: [__meta_kubernetes_pod_container_port_protocol]
+      regex: TCP
+      action: keep
+    - source_labels: [__meta_kubernetes_pod_container_name]
+      target_label: container
+    {{- else }}
+    # Numeric endpoints are pod-scoped. All discovered container/port targets
+    # converge to identical labels, which vmagent deduplicates before scraping.
+    - target_label: __tmp_inference_port
+      replacement: {{ ternary "8000" "30000" (eq $engine "vllm") | quote }}
+    {{- if hasKey $rule "port" }}
+    - target_label: __tmp_inference_port
+      replacement: {{ toString $rule.port | quote }}
+    {{- else }}
+    - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+      regex: "([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+      target_label: __tmp_inference_port
+    {{- end }}
+    - source_labels: [__meta_kubernetes_pod_ip, __tmp_inference_port]
+      regex: "([^:]+);([0-9]+)"
+      target_label: __address__
+      replacement: "$1:$2"
+    - source_labels: [__meta_kubernetes_pod_ip, __tmp_inference_port]
+      regex: "(.+:.*);([0-9]+)"
+      target_label: __address__
+      replacement: "[$1]:$2"
+    {{- end }}
+    - source_labels: [__meta_kubernetes_namespace]
+      target_label: namespace
+    - source_labels: [__meta_kubernetes_pod_name]
+      target_label: pod
+    - source_labels: [__meta_kubernetes_pod_uid]
+      target_label: pod_uid
+    - source_labels: [__meta_kubernetes_pod_node_name]
+      target_label: node
+    - target_label: engine
+      replacement: {{ $engine | quote }}
+    # Remove discovery-only state after attribution and endpoint selection.
+    - action: labeldrop
+      regex: "__meta_.*|__tmp_.*"
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1,5 +1,13 @@
+{{- $bridge := index .Values.global "kompass-bridge" | default dict -}}
+{{- if not (kindIs "bool" $bridge.enabled) -}}
+{{- fail "global.kompass-bridge.enabled must be true or false. Set it to false to disable Bridge." -}}
+{{- end -}}
 {{- include "kompass.validate.customReplicaAggregationMethods" . -}}
 {{- include "kompass.validate.podPlacementRequiresRightsizing" . -}}
 {{- include "kompass.validate.victoriaMetricsEnabled" . -}}
 {{- include "kompass.validate.requiredLabels" . -}}
 {{- include "kompass.validate.guardianRequestCeilings" . -}}
+{{- include "kompass.validate.victoriaMetricsEndpoints" . -}}
+{{- if hasKey (.Values.gpu | default dict) "enabled" -}}
+{{- fail "gpu.enabled is not supported; use rightsizing.gpu.enabled=true to enable the GPU stack and collection together" -}}
+{{- end -}}

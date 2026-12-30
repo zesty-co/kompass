@@ -5,6 +5,7 @@ release:
 templates:
   - templates/action-taker/action-taker.yaml
   - templates/config/pilotConfigmap.yaml
+  - templates/action-taker/role.yaml
   - templates/recommendations-maker/recommendations-maker.yaml
   - templates/metrics-exporter/metrics-exporter.yaml
 tests:

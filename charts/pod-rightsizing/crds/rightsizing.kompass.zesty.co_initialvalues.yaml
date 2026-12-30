@@ -47,6 +47,29 @@ spec:
                     cpu:
                       description: CPU is the initial CPU value for the container.
                       type: number
+                    gpu:
+                      description: ContainerGPUValues holds the first observed GPU
+                        configuration for a container.
+                      properties:
+                        gpuLimit:
+                          type: string
+                        gpuRequest:
+                          type: string
+                        kvCacheBytes:
+                          format: int64
+                          type: integer
+                        maxTotalTokens:
+                          format: int64
+                          type: integer
+                        memFractionStatic:
+                          description: Explicit SGLang fraction before the first GPU
+                            change; absent when unspecified.
+                          type: number
+                        vramLimit:
+                          type: string
+                        vramRequest:
+                          type: string
+                      type: object
                     memory:
                       description: Memory is the initial memory value for the container.
                       format: int64
@@ -62,6 +85,13 @@ spec:
                       configured for HPA.
                     format: int32
                     type: integer
+                  gpu:
+                    properties:
+                      queue:
+                        type: string
+                      scheduler:
+                        type: string
+                    type: object
                   kind:
                     description: Kind is the workload kind
                     minLength: 1

@@ -10,6 +10,11 @@ apiVersion: v2
 name: kompass
 version: 1.0.0
 dependencies:
+  - name: kompass-gpu
+    alias: gpu
+    condition: rightsizing.gpu.enabled
+    version: 1.0.0
+    repository: https://unpublished.invalid/charts
   - name: kompass-insights
     version: 1.0.0
     repository: https://unpublished.invalid/charts
@@ -21,7 +26,7 @@ dependencies:
     version: v1.2.3
     repository: https://unpublished.invalid/charts
 YAML
-for child in admission kompass-insights kompass-pod-placement pod-rightsizing; do
+for child in admission kompass-gpu kompass-insights kompass-pod-placement pod-rightsizing; do
   mkdir -p "$source_charts/$child/templates"
   version=1.0.0
   [ "$child" != pod-rightsizing ] || version=v1.2.3
@@ -50,6 +55,7 @@ diff -r "$temporary/original" "$source_charts"
 cmp "$source_charts/kompass/Chart.yaml" "$temporary/prepared/kompass/Chart.yaml"
 [ ! -f "$temporary/prepared/kompass/Chart.lock" ]
 [ -f "$temporary/prepared/kompass/charts/pod-rightsizing-v1.2.3.tgz" ]
+[ -f "$temporary/prepared/kompass/charts/kompass-gpu-1.0.0.tgz" ]
 helm lint "$temporary/prepared/kompass"
 helm template test "$temporary/prepared/kompass" > "$temporary/rendered.yaml"
 grep -q 'name: test-rightsizing' "$temporary/rendered.yaml"

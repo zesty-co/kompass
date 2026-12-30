@@ -1,0 +1,171 @@
+# When installed through Kompass, set rightsizing.gpu.enabled=true at the umbrella root.
+# Component enabled=false means reuse an existing externally managed installation.
+global:
+  registry: ghcr.io/kai-scheduler/kai-scheduler
+  gpuSharingMode: NvFractions
+  nvFractions:
+    set: false
+  clusterAutoscaling: true
+metrics:
+  # Empty discovers all namespaces. A restricted list also includes the release namespace.
+  namespaces: []
+  # External DCGM only. Empty namespace inherits the discovery scope above.
+  dcgmServiceName: nvidia-dcgm-exporter
+  dcgmServiceNamespace: ""
+  # Leave empty for standard metrics port names or a single unnamed port.
+  dcgmServicePortName: ""
+  dcgmMetricsPath: /metrics
+kai-scheduler:
+  enabled: true
+  scheduler:
+    # Pin CPU and GPU placement independently of upstream defaults.
+    placementStrategy: binpack
+  kaiConfig:
+    render: false
+  kaiConfigDeployer:
+    enabled: false
+  postCleanup:
+    enabled: false
+  topologyMigration:
+    enabled: false
+  defaultQueue:
+    createDefaultQueue: true
+    # Renaming queues leaves old queues and workload labels in place. See docs/gpu-fractioning.md.
+    parentName: kompass-gpu
+    childName: kompass-gpu-default
+    # Allow non-preemptible workloads to use available capacity by default.
+    parentResources:
+      cpu:
+        quota: -1
+      memory:
+        quota: -1
+      gpu:
+        quota: -1
+    childResources:
+      cpu:
+        quota: -1
+      memory:
+        quota: -1
+      gpu:
+        quota: -1
+  defaultShard:
+    enabled: true
+  defaultPriorityClasses:
+    enabled: true
+gpu-fractioning:
+  enabled: true
+  # This runtime class is for node daemon GPU/NVML access, not workload injection.
+  runtimeClassName: nvidia
+  crdUpgrader:
+    enabled: true
+  metricsAgent:
+    enabled: true
+  prometheus:
+    enabled: false
+  skipGpuStackVersionChecks: false
+  # Applies to the fractiond/mpsd DaemonSets
+  daemonTolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: PreferNoSchedule
+gpu-operator:
+  enabled: true
+  dcgmExporter:
+    # Use the CDI memory hook to clear stale limits on the exporter for every GPU.
+    env:
+      - name: NVIDIA_VISIBLE_DEVICES
+        value: "runtime.nvidia.com/gpu=all"
+      - name: NVIDIA_GPU_MEMORY_REQUEST
+        value: "0"
+    config:
+      name: kompass-dcgm-metrics
+      create: true
+      # Preserve every active entry in the pinned exporter's DCP preset, then add
+      # the four fields needed by Kompass. Recheck this baseline on image upgrades:
+      # https://github.com/NVIDIA/dcgm-exporter/blob/4.8.4/etc/dcp-metrics-included.csv
+      data: |-
+        # DCGM FIELD, Prometheus metric type, help message
+        # Clocks
+        DCGM_FI_DEV_SM_CLOCK, gauge, SM clock frequency (in MHz).
+        DCGM_FI_DEV_MEM_CLOCK, gauge, Memory clock frequency (in MHz).
+        # Temperature
+        DCGM_FI_DEV_MEMORY_TEMP, gauge, Memory temperature (in C).
+        DCGM_FI_DEV_GPU_TEMP, gauge, GPU temperature (in C).
+        # Power
+        DCGM_FI_DEV_POWER_USAGE, gauge, Power draw (in W).
+        DCGM_FI_DEV_TOTAL_ENERGY_CONSUMPTION, counter, Total energy consumption since the driver was last reloaded (in mJ).
+        # PCIe
+        DCGM_FI_DEV_PCIE_REPLAY_COUNTER, counter, Total number of PCIe retries.
+        # Utilization
+        DCGM_FI_DEV_GPU_UTIL, gauge, GPU utilization (in %).
+        DCGM_FI_DEV_MEM_COPY_UTIL, gauge, Memory utilization (in %).
+        DCGM_FI_DEV_ENC_UTIL, gauge, Encoder utilization (in %).
+        DCGM_FI_DEV_DEC_UTIL, gauge, Decoder utilization (in %).
+        # Errors
+        DCGM_FI_DEV_XID_ERRORS, gauge, Value of the last XID error encountered.
+        # Memory usage
+        DCGM_FI_DEV_FB_FREE, gauge, Framebuffer memory free (in MiB).
+        DCGM_FI_DEV_FB_USED, gauge, Framebuffer memory used (in MiB).
+        DCGM_FI_DEV_FB_RESERVED, gauge, Framebuffer memory reserved (in MiB).
+        # NVLink
+        DCGM_FI_DEV_NVLINK_BANDWIDTH_TOTAL, gauge, Aggregate NVLink throughput across all lanes (in MB/s).
+        # vGPU
+        DCGM_FI_DEV_VGPU_LICENSE_STATUS, gauge, vGPU License status
+        # Remapped rows
+        DCGM_FI_DEV_UNCORRECTABLE_REMAPPED_ROWS, counter, Number of remapped rows for uncorrectable errors
+        DCGM_FI_DEV_CORRECTABLE_REMAPPED_ROWS, counter, Number of remapped rows for correctable errors
+        DCGM_FI_DEV_ROW_REMAP_FAILURE, gauge, Whether remapping of rows has failed
+        # Static configuration label
+        DCGM_FI_DRIVER_VERSION, label, Driver Version
+        # DCP metrics
+        DCGM_FI_PROF_GR_ENGINE_ACTIVE, gauge, Ratio of time the graphics engine is active.
+        DCGM_FI_PROF_PIPE_TENSOR_ACTIVE, gauge, Ratio of cycles the tensor (HMMA) pipe is active.
+        DCGM_FI_PROF_DRAM_ACTIVE, gauge, Ratio of cycles the device memory interface is active sending or receiving data.
+        DCGM_FI_PROF_PCIE_TX_BYTES, gauge, The rate of data transmitted over the PCIe bus - including both protocol headers and data payloads - in bytes per second.
+        DCGM_FI_PROF_PCIE_RX_BYTES, gauge, The rate of data received over the PCIe bus - including both protocol headers and data payloads - in bytes per second.
+        # Additional Kompass fields
+        DCGM_FI_DEV_FB_TOTAL, gauge, Total framebuffer memory (in MiB).
+        DCGM_FI_DEV_MIG_MODE, gauge, MIG mode enabled (1) or disabled (0).
+        DCGM_FI_PROF_NVLINK_TX_BYTES, gauge, NVLink transmit throughput (in bytes per second).
+        DCGM_FI_PROF_NVLINK_RX_BYTES, gauge, NVLink receive throughput (in bytes per second).
+  cdi:
+    enabled: true
+    # Runtime NRI must be enabled on the host for fractiond independently of this plugin.
+    nriPluginEnabled: false
+  driver:
+    enabled: true
+    version: "615.71.09"
+    kernelModuleType: open
+    upgradePolicy:
+      autoUpgrade: true
+      maxParallelUpgrades: 1
+      gpuPodDeletion:
+        force: false
+      drain:
+        force: false
+  toolkit:
+    version: v1.20.1
+  devicePlugin:
+    version: v0.20.1
+  operator:
+    upgradeCRD: true
+    cleanupCRD: false
+  clusterPolicy:
+    deployCR: true
+  gpuCluster:
+    deployCR: false
+  nfd:
+    enabled: true
+  node-feature-discovery:
+    postDeleteCleanup: false
+    topologyUpdater:
+      enable: false
+# Controllers stay alive until this ownership-aware lifecycle finishes cleanup.
+lifecycle:
+  image: python:3.13.13-slim-bookworm
+  timeoutSeconds: 480
+  nodeSelector: {}
+  tolerations: []

@@ -1,0 +1,1202 @@
+{
+  "uid": "kompass-gpu-optimization",
+  "title": "GPU Optimization",
+  "description": "GPU occupancy, live allocations and rightsizing actions by node pool.",
+  "tags": [
+    "kompass",
+    "gpu",
+    "rightsizing"
+  ],
+  "schemaVersion": 40,
+  "version": 1,
+  "editable": true,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {
+    "to": "now",
+    "from": "now-7d"
+  },
+  "timepicker": {},
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Before Zesty → GPUs at recommended",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VICTORIAMETRICS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 14,
+        "h": 5
+      },
+      "description": "Every 30 seconds, count running GPU pods in the selected pool and calculate the minimum cards needed at the selected policy. Whole GPUs count individually. Active workloads and workloads without a recommendation keep their current requests. Pods using two or more physical GPUs are excluded. Each stat rounds the median over the selected range up to a whole GPU.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {},
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "Unavailable",
+                  "color": "text",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "Unavailable"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Before Zesty"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Before Zesty"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "GPUs at recommended"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "GPUs at recommended"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "prefix:→ "
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 14,
+          "valueSize": 36
+        },
+        "wideLayout": false
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\nfull_device(x)=label_match(label_match(label_match(x, \"GPU_I_ID\", \"^$\"), \"GPU_I_PROFILE\", \"^$\"), \"GPU_CI_ID\", \"^$\"),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info,\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"},\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"}),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices),\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\n# Count physical parents, including allocations reported by multiple containers.\nallocated=count by(namespace,pod)(group by(namespace,pod,physical_gpu_uuid)(label_match(physical,\"physical_gpu_uuid\",\".+\"))),\ngpu_tokens=sum by(namespace,pod)(max by(namespace,pod,container)(kube_pod_container_resource_requests{resource=\"nvidia_com_gpu\"})),\n# Use Kubernetes whole-GPU requests when device attribution is absent.\npartitioned_devices=label_mismatch(dcgm_devices,\"nvidia_gpu_sharing_strategy\",\"^(none|)$\") or label_match(dcgm_devices,\"GPU_I_ID\",\".+\") or label_match(dcgm_devices,\"GPU_I_PROFILE\",\".+\") or label_match(dcgm_devices,\"GPU_CI_ID\",\".+\"),\nunshared=group by(namespace,pod)(label_match(full_device(dcgm_devices),\"nvidia_gpu_sharing_strategy\",\"^none$\") unless on(UUID) partitioned_devices),\nmulti=(allocated >= 2) or ((gpu_tokens >= 2) unless on(namespace,pod) allocated)\n or ((gpu_tokens >= 2) and on(namespace,pod) unshared),\neligible=owners unless on(namespace,pod) multi,\nobserved=count(pool_nodes) and on() (max(up{job=\"pilot\"}) == 1),\nbaseline=count(group by(namespace,pod)(eligible)) or ((count(owners) or observed)*0),\nactions=max by(namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy)(kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} > bool 0),\nvariants=kompass_rs_recommendations{mode=\"variants\",resource_type=\"gpu_vram_bytes\",resource_source=\"desired\",rightsizing_policy=\"$policy\"},\nlatest=last_over_time(variants[7d]) and topk by (resource_id,container,rightsizing_policy,horizontal_policy) (1,tlast_over_time(variants[7d])),\n# Only inactive workloads use variants; their horizontal policy selector is empty.\ninactive_recommended=max by(resource_id,container)(label_match(latest,\"horizontal_policy\",\"^$\") unless on(namespace,workload_name,workload_kind) actions),\nfraction=max by(namespace,pod,container)(kompass_container_gpu_memory_request_bytes > 0),\ntarget=eligible * on(resource_id,container) group_left() (inactive_recommended > 0),\n# Shared device-plugin tokens do not specify an amount of VRAM.\npartitioned=group by(namespace,pod)(partitioned_devices),\nwhole_token=group by(namespace,pod,container)(kube_pod_container_resource_requests{resource=\"nvidia_com_gpu\"} == 1) unless on(namespace,pod) partitioned,\n# Encode a whole-device container as -1; an unknown container receives no value.\nchoice=target or on(namespace,pod,container) fraction or on(namespace,pod,container) (-whole_token),\nchosen=choice and on(namespace,pod,container) eligible,\nwhole_pods=group by(namespace,pod)(chosen < 0),\nunknown=eligible unless on(namespace,pod,container) choice,\nshared=sum by(namespace,pod)(chosen > 0) unless on(namespace,pod) whole_pods,\nboard_total=max by(UUID,hostname)(full_device(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"}))),\nboard_reserved=max by(UUID,hostname)(full_device(fb_mib(DCGM_FI_DEV_FB_RESERVED{UUID=~\"GPU-.+\"}, DCGM_FI_DEV_FB_RESERVED_BYTES{UUID=~\"GPU-.+\"}))),\nboards=label_replace((board_total - board_reserved) * 1048576,\"node_name\",\"$1\",\"hostname\",\"(.+)\") and on(node_name) pool_nodes,\n# Whole pods occupy their assigned boards before shareable pods are packed.\ndedicated=group by(physical_gpu_uuid)(physical and on(namespace,pod) whole_pods),\navailable=label_replace(boards,\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\") unless on(physical_gpu_uuid) dedicated,\nfact(v,k)=label_set(v,\"kind\",k),\n# Aggregate equal byte sizes at the source, preserving multiplicity in the value.\nfacts=fact(baseline,\"before\") or fact(count(whole_pods),\"whole\")\n or fact(count_values(\"bytes\",shared),\"share\") or fact(count_values(\"bytes\",available),\"board\")\n or fact(count_values(\"bytes\",boards),\"inventory\") or fact(count(unknown),\"unknown\"),\n# Each 15-minute block preserves all thirty sample positions in an exact integer.\n# Encoding equal-size cohorts keeps Grafana's response small on multi-day ranges.\ncohorts=count_values by(kind,bytes)(\"copies\",facts),\nselected_ticks=(vector(time()) >= ${__from}/1000) <= ${__to}/1000,\nbits=(cohorts and on() selected_ticks) * (2 ^ (floor(time()/30) % 30)),\nmasks=sum_over_time(bits[900s:30s]),\nblocks=count_values by(kind,bytes,copies)(\"mask\",masks) * time(),\nscan(end_s,width_s)=count_values_over_time(\"block\",blocks[width_s:900s] @ end_s)\n)\n(scan(${gpu_stats_chunks:join:),scan(})) or label_set(vector(1),\"kind\",\"schema\",\"copies\",\"0\",\"mask\",\"0\",\"bytes\",\"0\",\"block\",\"0\")",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "time_series",
+          "hide": true
+        },
+        {
+          "refId": "B",
+          "type": "sql",
+          "datasource": {
+            "type": "__expr__",
+            "uid": "__expr__"
+          },
+          "expression": "WITH RECURSIVE\n-- The MetricsQL query encodes each cohort's 30 sample positions as a bitmap.\n-- For a stable block evaluate one representative sample with its multiplicity.\nslots(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM slots WHERE n<29),\nblock_masks AS (\n  SELECT block,MIN(CAST(mask AS UNSIGNED)) AS lo,MAX(CAST(mask AS UNSIGNED)) AS hi\n  FROM A WHERE kind<>'schema' GROUP BY block\n),\nblock_weights AS (\n  SELECT m.block,COUNT(*) AS n FROM block_masks m JOIN slots s ON (m.lo & (1 << s.n))<>0 GROUP BY m.block\n),\nobservations AS (\n  SELECT CONCAT(a.block,'/',slot.n) AS sample,a.kind,a.bytes,CAST(a.copies AS SIGNED) AS val,\n    CASE WHEN m.lo=m.hi THEN w.n ELSE 1 END AS weight\n  FROM A a JOIN block_masks m ON m.block=a.block JOIN block_weights w ON w.block=m.block\n  JOIN slots slot ON (m.lo=m.hi AND slot.n=0) OR (m.lo<>m.hi AND (CAST(a.mask AS UNSIGNED) & (1 << slot.n))<>0)\n),\n-- Identical pool configurations have the same packing. Evaluate each once,\n-- then weight the result by the number of observed samples in that configuration.\nsnapshots AS (\n  SELECT sample,MAX(weight) AS weight,CAST(JSON_ARRAYAGG(JSON_ARRAY(kind,bytes,val)) AS CHAR) AS config\n  FROM observations GROUP BY sample\n),\nconfigs AS (\n  SELECT MIN(sample) AS sample,SUM(weight) AS weight FROM snapshots GROUP BY config\n),\nfacts AS (\n  SELECT o.sample AS ts,o.kind,o.bytes,o.val,c.weight\n  FROM observations o JOIN configs c ON c.sample=o.sample\n),\ndemand_by_pool AS (\n  SELECT ts,MAX(weight) AS weight,MAX(CASE WHEN kind='before' THEN val END) AS baseline,\n    COALESCE(MAX(CASE WHEN kind='whole' THEN val END),0) AS whole,\n    COALESCE(MAX(CASE WHEN kind='unknown' THEN val END),0) AS missing,\n    SUM(CASE WHEN kind='share' THEN val ELSE 0 END) AS shares,\n    SUM(CASE WHEN kind='share' THEN val*CAST(bytes AS SIGNED) ELSE 0 END) AS demand,\n    MAX(CASE WHEN kind='share' THEN CAST(bytes AS SIGNED) END) AS biggest_item,\n    MIN(CASE WHEN kind='share' THEN CAST(bytes AS SIGNED) END) AS smallest_item,\n    MIN(CASE WHEN kind='inventory' THEN CAST(bytes AS SIGNED) END) AS smallest_board,\n    MAX(CASE WHEN kind='inventory' THEN CAST(bytes AS SIGNED) END) AS largest,\n    MAX(CASE WHEN kind='board' THEN CAST(bytes AS SIGNED) END) AS available\n  FROM facts GROUP BY ts\n),\nperiods AS (\n  SELECT *,CASE WHEN shares=0 THEN 0\n    WHEN demand<=COALESCE(available,largest) THEN 1\n    WHEN largest=smallest_board AND biggest_item<=largest AND biggest_item=smallest_item\n      THEN CEIL(shares/FLOOR(largest/biggest_item))\n    WHEN largest=smallest_board AND biggest_item<=largest\n      AND CEIL(demand/largest)=CEIL(shares/FLOOR(largest/biggest_item)) THEN CEIL(demand/largest)\n    WHEN smallest_item*2>largest AND biggest_item<=smallest_board THEN shares END AS direct\n  FROM demand_by_pool\n),\nsizes AS (\n  SELECT f.ts,f.kind,CAST(f.bytes AS SIGNED) AS size,\n    CAST(f.val AS SIGNED) AS copies FROM facts f JOIN periods s ON s.ts=f.ts\n    WHERE s.direct IS NULL AND s.missing=0 AND s.biggest_item<=s.largest AND f.kind IN ('share','board')\n),\n-- Expand equal-size pods and available cards only once per configuration change.\ncopies(ts,kind,size,n) AS (\n  SELECT ts,kind,size,copies FROM sizes\n  UNION ALL SELECT ts,kind,size,n-1 FROM copies WHERE n>1\n),\nranked AS (\n  SELECT ts,kind,size,ROW_NUMBER() OVER (PARTITION BY ts,kind ORDER BY size DESC,n) AS pos FROM copies\n),\nitems AS (SELECT * FROM ranked WHERE kind='share'),\ncards AS (SELECT * FROM ranked WHERE kind='board'),\n-- Try each feasible placement in descending demand order. Each new bin uses the\n-- next available board. If the inventory cannot host the workload, model added\n-- boards with the largest observed capacity. Prefer a fit on existing inventory.\n-- UNION removes equivalent paths with identical residual capacities.\nmodes(expand_pool) AS (SELECT 0 UNION ALL SELECT 1),\npacking(ts,expand_pool,placed,bins,remaining) AS (\n  SELECT ts,expand_pool,CAST(0 AS SIGNED),CAST(0 AS SIGNED),CAST('[]' AS CHAR) FROM periods\n  JOIN modes ON expand_pool=1 OR smallest_board<>largest WHERE shares>0 AND missing=0 AND direct IS NULL AND biggest_item<=largest\n  UNION DISTINCT\n  SELECT p.ts,p.expand_pool,p.placed+1,CASE WHEN slot.pos>p.bins THEN slot.pos ELSE p.bins END,\n    CAST(JSON_SET(p.remaining,CONCAT('$[',slot.pos-1,']'),\n      (CASE WHEN slot.pos>p.bins THEN CASE WHEN p.expand_pool=1 THEN s.largest ELSE c.size END\n       ELSE CAST(JSON_UNQUOTE(JSON_EXTRACT(p.remaining,CONCAT('$[',slot.pos-1,']'))) AS SIGNED) END)-i.size) AS CHAR)\n  FROM packing p JOIN items i ON i.ts=p.ts AND i.pos=p.placed+1\n    JOIN items slot ON slot.ts=p.ts AND slot.pos<=p.bins+1\n    JOIN periods s ON s.ts=p.ts LEFT JOIN cards c ON c.ts=p.ts AND c.pos=slot.pos\n  WHERE (s.largest<>s.smallest_board OR slot.pos<=CEIL(s.shares/FLOOR(s.largest/s.biggest_item)))\n    AND i.size <= CASE WHEN slot.pos>p.bins THEN CASE WHEN p.expand_pool=1 THEN s.largest ELSE c.size END\n        ELSE CAST(JSON_UNQUOTE(JSON_EXTRACT(p.remaining,CONCAT('$[',slot.pos-1,']'))) AS SIGNED) END\n),\noptimum AS (\n  SELECT p.ts,COALESCE(MIN(CASE WHEN p.expand_pool=0 THEN p.bins END),MIN(p.bins)) AS needed FROM packing p JOIN periods s ON s.ts=p.ts AND s.shares=p.placed GROUP BY p.ts\n),\nstats AS (\n  SELECT s.ts,s.weight,s.baseline,s.whole,\n    CASE WHEN s.biggest_item>s.largest THEN 1 ELSE 0 END AS infeasible,\n    CASE WHEN s.missing=0 AND s.baseline=s.whole+s.shares THEN\n      s.whole+COALESCE(s.direct,o.needed) END AS projected\n  FROM periods s LEFT JOIN optimum o ON o.ts=s.ts WHERE s.baseline IS NOT NULL\n),\nvalues_by_stat AS (\n  SELECT 'before' AS stat,baseline AS val,weight FROM stats\n  -- Missing sizes do not change a median when both possible extremes agree.\n  UNION ALL SELECT 'low',COALESCE(projected,CASE WHEN whole>0 THEN whole WHEN baseline>0 THEN 1 ELSE 0 END),weight FROM stats\n  UNION ALL SELECT 'high',COALESCE(projected,baseline),weight FROM stats\n),\nweights AS (SELECT stat,val,SUM(weight) AS n FROM values_by_stat GROUP BY stat,val),\nranks AS (\n  SELECT stat,val,SUM(n) OVER (PARTITION BY stat ORDER BY val) AS hi,\n    SUM(n) OVER (PARTITION BY stat) AS total FROM weights\n),\nmedians AS (\n  SELECT stat,CASE WHEN COUNT(val)=COUNT(*) THEN CEIL((\n    MIN(CASE WHEN hi>=FLOOR((total+1)/2) THEN val END)+\n    MIN(CASE WHEN hi>=FLOOR((total+2)/2) THEN val END))/2) END AS median_value\n  FROM ranks GROUP BY stat\n),\nresult AS (\n  SELECT MAX(CASE WHEN stat='before' THEN median_value END) AS baseline,\n    CASE WHEN MAX(CASE WHEN stat='low' THEN median_value END)=MAX(CASE WHEN stat='high' THEN median_value END)\n      AND (SELECT COALESCE(MAX(infeasible),0) FROM stats)=0\n      THEN MAX(CASE WHEN stat='high' THEN median_value END) END AS projected FROM medians\n)\nSELECT COALESCE(baseline,-1) AS `Before Zesty`,COALESCE(projected,-1) AS `GPUs at recommended`,COALESCE(baseline-projected,-1) AS `GPUs freed` FROM result\n",
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Before Zesty",
+                "GPUs at recommended"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "GPUs freed",
+      "type": "stat",
+      "datasource": {
+        "type": "datasource",
+        "uid": "-- Dashboard --"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 0,
+        "w": 10,
+        "h": 5
+      },
+      "description": "Before Zesty minus GPUs at recommended. Both values use rounded-up medians over the selected time range. Unavailable means the requests or device capacity could not be determined.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {},
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "Unavailable",
+                  "color": "text",
+                  "index": 0
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "Unavailable"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "text": {
+          "titleSize": 18,
+          "valueSize": 38
+        },
+        "wideLayout": false
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "-- Dashboard --"
+          },
+          "panelId": 1,
+          "refId": "A",
+          "withTransforms": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "GPUs freed"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "GPUs over time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VICTORIAMETRICS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 7
+      },
+      "description": "Selected node pool only. Capacity counts physical GPUs; used counts distinct GPUs assigned to application Pods, including idle allocations. Sharing and MIG never multiply the physical GPU count. Historical pool attribution begins when the node-label scrape is enabled.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": false,
+            "showPoints": "never",
+            "axisPlacement": "auto"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short",
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Pool capacity"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "GPUs used"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "Capacity",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info,\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"}),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"},\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"}),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"})\n  and on (namespace,workload_name,workload_kind) rows\n)\ncapacity",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "legendFormat": "Pool capacity"
+        },
+        {
+          "refId": "Used",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info,\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"}),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"},\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"}),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"})\n  and on (namespace,workload_name,workload_kind) rows\n)\noccupied",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "format": "time_series",
+          "legendFormat": "GPUs used"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "GPU workloads · last 24 hours",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VICTORIAMETRICS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 11
+      },
+      "description": "Only running GPU replicas in the selected pool. Usage is calculated per replica before the maximum over replicas and the last 24 hours; another pool cannot donate usage. Requested now is the maximum live per-replica request during rollouts. Recommendations are workload-wide targets for the selected policy; they are shown for inactive workloads. Active means an attached rightsizing policy, with GPU condition reasons shown separately. Initial request comes from InitialValues. This table always evaluates now, independently of the page time range.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Status"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "Not active",
+                        "color": "text"
+                      },
+                      "1": {
+                        "text": "Active",
+                        "color": "green"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Active since"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsLocal"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Replicas"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Max used · 24h"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Requested now"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Recommended"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Initial request"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Utilization now"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic",
+                  "valueDisplayMode": "text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Utilization at recommended"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "max",
+                "value": 1
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic",
+                  "valueDisplayMode": "text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Max used · 24h"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Max used"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Utilization now"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Util. now"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Utilization at recommended"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Util. at rec."
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Initial request"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Initial VRAM"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Workload",
+            "desc": false
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "Replicas",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows\n)\nreplicas",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        },
+        {
+          "refId": "Status",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows\n)\n(rows and on (resource_id,container) active) or (rows unless on (resource_id,container) active) * 0",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        },
+        {
+          "refId": "Since",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows\n)\nrows * on (namespace,workload_name,workload_kind) group_left () active_since * 1000",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        },
+        {
+          "refId": "Used",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows,\nhistory_usage=(WITH (\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info,\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"}),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"},\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"}),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"})\n  and on (namespace,workload_name,workload_kind) rows,\n\n# Match numeric-port fractioning samples only to the Pod's sole GPU container.\nsole=owners and on (namespace,pod) (count by (namespace,pod) (owners) == 1),\nfraction=sum by (namespace,pod,container) (max by (namespace,pod,container,gpu_uuid) (fraction_devices)),\nfraction_named=label_match(fraction,\"container\",\".+\") or\n  (label_match(fraction,\"container\",\"^$\") * on (namespace,pod) group_left (container) sole),\n# Whole-GPU usage requires an attributable, explicitly unshared full device.\ndcgm_raw=fb_mib(DCGM_FI_DEV_FB_USED{UUID!=\"\"}, DCGM_FI_DEV_FB_USED_BYTES{UUID!=\"\"}),\ndcgm_current=label_replace(label_replace(dcgm_raw, \"namespace\", \"$1\", \"exported_namespace\", \"(.+)\"), \"pod\", \"$1\", \"exported_pod\", \"(.+)\"),\ndcgm_owners=max by (UUID, namespace, pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID) (dcgm_current),\ndcgm_unique=dcgm_current and on (UUID) (count by (UUID) (dcgm_owners) == 1),\ndcgm_full=dcgm_unique unless (label_match(dcgm_unique, \"GPU_I_ID\", \".+\") or label_match(dcgm_unique, \"GPU_I_PROFILE\", \".+\") or label_match(dcgm_unique, \"GPU_CI_ID\", \".+\") or label_match(dcgm_unique, \"UUID\", \"MIG-.*\")),\ndcgm_exclusive=label_match(dcgm_full, \"nvidia_gpu_sharing_strategy\", \"none\") unless on (UUID) (dcgm_current unless label_match(dcgm_current, \"nvidia_gpu_sharing_strategy\", \"none\")),\ndcgm_application=dcgm_exclusive unless label_match(dcgm_exclusive, \"namespace\", \"kai-resource-reservation\"),\ndcgm_direct=label_match(label_match(label_match(dcgm_application, \"namespace\", \".+\"), \"pod\", \".+\"), \"container\", \".+\"),\nwhole=dcgm_direct unless on (UUID) label_replace((fraction_devices >= 0) < +Inf, \"UUID\", \"$1\", \"gpu_uuid\", \"(.+)\"),\nwhole_bytes=sum by (namespace,pod,container) (max by (namespace,pod,container,UUID) (whole)) * 1048576,\nusage=(fraction_named or on (namespace,pod,container) whole_bytes)\n  * on (namespace,pod,container) group_left (resource_id,workload_name,workload_kind) owners,\nworkload_usage=max by (namespace,resource_id,workload_name,workload_kind,container) (usage)\n)\nmax_over_time(workload_usage[24h:30s] @ now()))\n)\nhistory_usage and on (resource_id,container) rows",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        },
+        {
+          "refId": "Current",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\nfull_device(x)=label_match(label_match(label_match(x, \"GPU_I_ID\", \"^$\"), \"GPU_I_PROFILE\", \"^$\"), \"GPU_CI_ID\", \"^$\"),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows,\n\n# Current requests are observations, not an Action's unexecuted desired target.\nfraction_request=max by (namespace,pod,container) (kompass_container_gpu_memory_request_bytes @ now()),\n# Whole-GPU requests use allocatable device memory, deduplicated by UUID.\n# Require direct ownership and explicit unshared, non-MIG allocation evidence.\ncapacity_raw=fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n# Check sharing and ownership after choosing the latest sample in either format.\ncapacity_exclusive=label_match(full_device(capacity_raw), \"nvidia_gpu_sharing_strategy\", \"^none$\"),\ncapacity_direct=label_match(label_match(label_match(capacity_exclusive, \"exported_namespace\", \".+\"), \"exported_pod\", \".+\"), \"container\", \".+\"),\nfraction_claims=label_replace((fraction_devices >= 0) < +Inf, \"UUID\", \"$1\", \"gpu_uuid\", \"(.+)\"),\n# Resolve unnamed fractioning owners only on single-container GPU Pods.\nsole=owners and on (namespace,pod) (count by (namespace,pod) (owners) == 1),\nunnamed=label_match(fraction_claims,\"container\",\"^$\"),\nfraction_owners=label_match(fraction_claims,\"container\",\".+\") or ((unnamed * on(namespace,pod) group_left(container) sole) or on(UUID,namespace,pod) unnamed),\ncapacity_owners=group by (UUID,exported_namespace,exported_pod,container) (capacity_raw, fraction_owners),\ncapacity_unique=(capacity_direct unless on (UUID) (capacity_raw unless capacity_direct)) and on (UUID) (count by (UUID) (capacity_owners) == 1),\ncapacity_available=capacity_unique - on (instance,UUID,namespace,exported_namespace,pod,exported_pod,container,GPU_I_ID,GPU_I_PROFILE,GPU_CI_ID,nvidia_gpu_sharing_strategy) group_left () max by (instance,UUID,namespace,exported_namespace,pod,exported_pod,container,GPU_I_ID,GPU_I_PROFILE,GPU_CI_ID,nvidia_gpu_sharing_strategy) (fb_mib(DCGM_FI_DEV_FB_RESERVED @ now(), DCGM_FI_DEV_FB_RESERVED_BYTES @ now())),\ndevice_capacity=sum by (namespace,pod,container) (max by (namespace,pod,container,UUID) (\n  label_replace(label_replace(capacity_available,\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"))) * 1048576,\nwhole_request=device_capacity and on (namespace,pod,container) (kube_pod_container_resource_requests{resource=\"nvidia_com_gpu\"} @ now() > 0),\ncurrent=max by (namespace,resource_id,workload_name,workload_kind,container) (\n  (fraction_request or (whole_request unless on (namespace,pod,container) fraction_request))\n  * on (namespace,pod,container) group_left (resource_id,workload_name,workload_kind) owners),\n# Variants are periodic: select the latest policy variant, as in Workloads.\nvariants=kompass_rs_recommendations{mode=\"variants\",resource_type=\"gpu_vram_bytes\",resource_source=\"desired\",rightsizing_policy=\"$policy\"},\nlatest=last_over_time(variants[7d] @ now()) and topk by (resource_id,container,rightsizing_policy,horizontal_policy) (1,tlast_over_time(variants[7d] @ now())),\nhorizontal=max by (namespace,workload_name,workload_kind,horizontal_policy) (label_replace(actions,\"horizontal_policy\",\"$1\",\"horizontal_scaling_policy\",\"(.+)\")),\nselected=(latest and on (namespace,workload_name,workload_kind,horizontal_policy) label_match(horizontal,\"horizontal_policy\",\".+\"))\n  or (label_match(latest,\"horizontal_policy\",\"^$\") unless on (namespace,workload_name,workload_kind) label_match(horizontal,\"horizontal_policy\",\".+\")),\nrecommended=max by (namespace,resource_id,workload_name,workload_kind,container) (selected) and on (resource_id,container) rows,\ninactive_recommended=recommended unless on (resource_id,container) active\n)\ncurrent",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        },
+        {
+          "refId": "Recommended",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\nfull_device(x)=label_match(label_match(label_match(x, \"GPU_I_ID\", \"^$\"), \"GPU_I_PROFILE\", \"^$\"), \"GPU_CI_ID\", \"^$\"),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows,\n\n# Current requests are observations, not an Action's unexecuted desired target.\nfraction_request=max by (namespace,pod,container) (kompass_container_gpu_memory_request_bytes @ now()),\n# Whole-GPU requests use allocatable device memory, deduplicated by UUID.\n# Require direct ownership and explicit unshared, non-MIG allocation evidence.\ncapacity_raw=fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n# Check sharing and ownership after choosing the latest sample in either format.\ncapacity_exclusive=label_match(full_device(capacity_raw), \"nvidia_gpu_sharing_strategy\", \"^none$\"),\ncapacity_direct=label_match(label_match(label_match(capacity_exclusive, \"exported_namespace\", \".+\"), \"exported_pod\", \".+\"), \"container\", \".+\"),\nfraction_claims=label_replace((fraction_devices >= 0) < +Inf, \"UUID\", \"$1\", \"gpu_uuid\", \"(.+)\"),\n# Resolve unnamed fractioning owners only on single-container GPU Pods.\nsole=owners and on (namespace,pod) (count by (namespace,pod) (owners) == 1),\nunnamed=label_match(fraction_claims,\"container\",\"^$\"),\nfraction_owners=label_match(fraction_claims,\"container\",\".+\") or ((unnamed * on(namespace,pod) group_left(container) sole) or on(UUID,namespace,pod) unnamed),\ncapacity_owners=group by (UUID,exported_namespace,exported_pod,container) (capacity_raw, fraction_owners),\ncapacity_unique=(capacity_direct unless on (UUID) (capacity_raw unless capacity_direct)) and on (UUID) (count by (UUID) (capacity_owners) == 1),\ncapacity_available=capacity_unique - on (instance,UUID,namespace,exported_namespace,pod,exported_pod,container,GPU_I_ID,GPU_I_PROFILE,GPU_CI_ID,nvidia_gpu_sharing_strategy) group_left () max by (instance,UUID,namespace,exported_namespace,pod,exported_pod,container,GPU_I_ID,GPU_I_PROFILE,GPU_CI_ID,nvidia_gpu_sharing_strategy) (fb_mib(DCGM_FI_DEV_FB_RESERVED @ now(), DCGM_FI_DEV_FB_RESERVED_BYTES @ now())),\ndevice_capacity=sum by (namespace,pod,container) (max by (namespace,pod,container,UUID) (\n  label_replace(label_replace(capacity_available,\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"))) * 1048576,\nwhole_request=device_capacity and on (namespace,pod,container) (kube_pod_container_resource_requests{resource=\"nvidia_com_gpu\"} @ now() > 0),\ncurrent=max by (namespace,resource_id,workload_name,workload_kind,container) (\n  (fraction_request or (whole_request unless on (namespace,pod,container) fraction_request))\n  * on (namespace,pod,container) group_left (resource_id,workload_name,workload_kind) owners),\n# Variants are periodic: select the latest policy variant, as in Workloads.\nvariants=kompass_rs_recommendations{mode=\"variants\",resource_type=\"gpu_vram_bytes\",resource_source=\"desired\",rightsizing_policy=\"$policy\"},\nlatest=last_over_time(variants[7d] @ now()) and topk by (resource_id,container,rightsizing_policy,horizontal_policy) (1,tlast_over_time(variants[7d] @ now())),\nhorizontal=max by (namespace,workload_name,workload_kind,horizontal_policy) (label_replace(actions,\"horizontal_policy\",\"$1\",\"horizontal_scaling_policy\",\"(.+)\")),\nselected=(latest and on (namespace,workload_name,workload_kind,horizontal_policy) label_match(horizontal,\"horizontal_policy\",\".+\"))\n  or (label_match(latest,\"horizontal_policy\",\"^$\") unless on (namespace,workload_name,workload_kind) label_match(horizontal,\"horizontal_policy\",\".+\")),\nrecommended=max by (namespace,resource_id,workload_name,workload_kind,container) (selected) and on (resource_id,container) rows,\ninactive_recommended=recommended unless on (resource_id,container) active\n)\ninactive_recommended",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        },
+        {
+          "refId": "UtilNow",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\nfull_device(x)=label_match(label_match(label_match(x, \"GPU_I_ID\", \"^$\"), \"GPU_I_PROFILE\", \"^$\"), \"GPU_CI_ID\", \"^$\"),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows,\n\n# Current requests are observations, not an Action's unexecuted desired target.\nfraction_request=max by (namespace,pod,container) (kompass_container_gpu_memory_request_bytes @ now()),\n# Whole-GPU requests use allocatable device memory, deduplicated by UUID.\n# Require direct ownership and explicit unshared, non-MIG allocation evidence.\ncapacity_raw=fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n# Check sharing and ownership after choosing the latest sample in either format.\ncapacity_exclusive=label_match(full_device(capacity_raw), \"nvidia_gpu_sharing_strategy\", \"^none$\"),\ncapacity_direct=label_match(label_match(label_match(capacity_exclusive, \"exported_namespace\", \".+\"), \"exported_pod\", \".+\"), \"container\", \".+\"),\nfraction_claims=label_replace((fraction_devices >= 0) < +Inf, \"UUID\", \"$1\", \"gpu_uuid\", \"(.+)\"),\n# Resolve unnamed fractioning owners only on single-container GPU Pods.\nsole=owners and on (namespace,pod) (count by (namespace,pod) (owners) == 1),\nunnamed=label_match(fraction_claims,\"container\",\"^$\"),\nfraction_owners=label_match(fraction_claims,\"container\",\".+\") or ((unnamed * on(namespace,pod) group_left(container) sole) or on(UUID,namespace,pod) unnamed),\ncapacity_owners=group by (UUID,exported_namespace,exported_pod,container) (capacity_raw, fraction_owners),\ncapacity_unique=(capacity_direct unless on (UUID) (capacity_raw unless capacity_direct)) and on (UUID) (count by (UUID) (capacity_owners) == 1),\ncapacity_available=capacity_unique - on (instance,UUID,namespace,exported_namespace,pod,exported_pod,container,GPU_I_ID,GPU_I_PROFILE,GPU_CI_ID,nvidia_gpu_sharing_strategy) group_left () max by (instance,UUID,namespace,exported_namespace,pod,exported_pod,container,GPU_I_ID,GPU_I_PROFILE,GPU_CI_ID,nvidia_gpu_sharing_strategy) (fb_mib(DCGM_FI_DEV_FB_RESERVED @ now(), DCGM_FI_DEV_FB_RESERVED_BYTES @ now())),\ndevice_capacity=sum by (namespace,pod,container) (max by (namespace,pod,container,UUID) (\n  label_replace(label_replace(capacity_available,\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"))) * 1048576,\nwhole_request=device_capacity and on (namespace,pod,container) (kube_pod_container_resource_requests{resource=\"nvidia_com_gpu\"} @ now() > 0),\ncurrent=max by (namespace,resource_id,workload_name,workload_kind,container) (\n  (fraction_request or (whole_request unless on (namespace,pod,container) fraction_request))\n  * on (namespace,pod,container) group_left (resource_id,workload_name,workload_kind) owners),\n# Variants are periodic: select the latest policy variant, as in Workloads.\nvariants=kompass_rs_recommendations{mode=\"variants\",resource_type=\"gpu_vram_bytes\",resource_source=\"desired\",rightsizing_policy=\"$policy\"},\nlatest=last_over_time(variants[7d] @ now()) and topk by (resource_id,container,rightsizing_policy,horizontal_policy) (1,tlast_over_time(variants[7d] @ now())),\nhorizontal=max by (namespace,workload_name,workload_kind,horizontal_policy) (label_replace(actions,\"horizontal_policy\",\"$1\",\"horizontal_scaling_policy\",\"(.+)\")),\nselected=(latest and on (namespace,workload_name,workload_kind,horizontal_policy) label_match(horizontal,\"horizontal_policy\",\".+\"))\n  or (label_match(latest,\"horizontal_policy\",\"^$\") unless on (namespace,workload_name,workload_kind) label_match(horizontal,\"horizontal_policy\",\".+\")),\nrecommended=max by (namespace,resource_id,workload_name,workload_kind,container) (selected) and on (resource_id,container) rows,\ninactive_recommended=recommended unless on (resource_id,container) active,\nhistory_usage=(WITH (\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info,\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"}),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"},\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"}),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"})\n  and on (namespace,workload_name,workload_kind) rows,\n\n# Match numeric-port fractioning samples only to the Pod's sole GPU container.\nsole=owners and on (namespace,pod) (count by (namespace,pod) (owners) == 1),\nfraction=sum by (namespace,pod,container) (max by (namespace,pod,container,gpu_uuid) (fraction_devices)),\nfraction_named=label_match(fraction,\"container\",\".+\") or\n  (label_match(fraction,\"container\",\"^$\") * on (namespace,pod) group_left (container) sole),\n# Whole-GPU usage requires an attributable, explicitly unshared full device.\ndcgm_raw=fb_mib(DCGM_FI_DEV_FB_USED{UUID!=\"\"}, DCGM_FI_DEV_FB_USED_BYTES{UUID!=\"\"}),\ndcgm_current=label_replace(label_replace(dcgm_raw, \"namespace\", \"$1\", \"exported_namespace\", \"(.+)\"), \"pod\", \"$1\", \"exported_pod\", \"(.+)\"),\ndcgm_owners=max by (UUID, namespace, pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID) (dcgm_current),\ndcgm_unique=dcgm_current and on (UUID) (count by (UUID) (dcgm_owners) == 1),\ndcgm_full=dcgm_unique unless (label_match(dcgm_unique, \"GPU_I_ID\", \".+\") or label_match(dcgm_unique, \"GPU_I_PROFILE\", \".+\") or label_match(dcgm_unique, \"GPU_CI_ID\", \".+\") or label_match(dcgm_unique, \"UUID\", \"MIG-.*\")),\ndcgm_exclusive=label_match(dcgm_full, \"nvidia_gpu_sharing_strategy\", \"none\") unless on (UUID) (dcgm_current unless label_match(dcgm_current, \"nvidia_gpu_sharing_strategy\", \"none\")),\ndcgm_application=dcgm_exclusive unless label_match(dcgm_exclusive, \"namespace\", \"kai-resource-reservation\"),\ndcgm_direct=label_match(label_match(label_match(dcgm_application, \"namespace\", \".+\"), \"pod\", \".+\"), \"container\", \".+\"),\nwhole=dcgm_direct unless on (UUID) label_replace((fraction_devices >= 0) < +Inf, \"UUID\", \"$1\", \"gpu_uuid\", \"(.+)\"),\nwhole_bytes=sum by (namespace,pod,container) (max by (namespace,pod,container,UUID) (whole)) * 1048576,\nusage=(fraction_named or on (namespace,pod,container) whole_bytes)\n  * on (namespace,pod,container) group_left (resource_id,workload_name,workload_kind) owners,\nworkload_usage=max by (namespace,resource_id,workload_name,workload_kind,container) (usage)\n)\nmax_over_time(workload_usage[24h:30s] @ now()))\n)\nhistory_usage / current",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        },
+        {
+          "refId": "UtilRecommended",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\nfull_device(x)=label_match(label_match(label_match(x, \"GPU_I_ID\", \"^$\"), \"GPU_I_PROFILE\", \"^$\"), \"GPU_CI_ID\", \"^$\"),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows,\n\n# Current requests are observations, not an Action's unexecuted desired target.\nfraction_request=max by (namespace,pod,container) (kompass_container_gpu_memory_request_bytes @ now()),\n# Whole-GPU requests use allocatable device memory, deduplicated by UUID.\n# Require direct ownership and explicit unshared, non-MIG allocation evidence.\ncapacity_raw=fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n# Check sharing and ownership after choosing the latest sample in either format.\ncapacity_exclusive=label_match(full_device(capacity_raw), \"nvidia_gpu_sharing_strategy\", \"^none$\"),\ncapacity_direct=label_match(label_match(label_match(capacity_exclusive, \"exported_namespace\", \".+\"), \"exported_pod\", \".+\"), \"container\", \".+\"),\nfraction_claims=label_replace((fraction_devices >= 0) < +Inf, \"UUID\", \"$1\", \"gpu_uuid\", \"(.+)\"),\n# Resolve unnamed fractioning owners only on single-container GPU Pods.\nsole=owners and on (namespace,pod) (count by (namespace,pod) (owners) == 1),\nunnamed=label_match(fraction_claims,\"container\",\"^$\"),\nfraction_owners=label_match(fraction_claims,\"container\",\".+\") or ((unnamed * on(namespace,pod) group_left(container) sole) or on(UUID,namespace,pod) unnamed),\ncapacity_owners=group by (UUID,exported_namespace,exported_pod,container) (capacity_raw, fraction_owners),\ncapacity_unique=(capacity_direct unless on (UUID) (capacity_raw unless capacity_direct)) and on (UUID) (count by (UUID) (capacity_owners) == 1),\ncapacity_available=capacity_unique - on (instance,UUID,namespace,exported_namespace,pod,exported_pod,container,GPU_I_ID,GPU_I_PROFILE,GPU_CI_ID,nvidia_gpu_sharing_strategy) group_left () max by (instance,UUID,namespace,exported_namespace,pod,exported_pod,container,GPU_I_ID,GPU_I_PROFILE,GPU_CI_ID,nvidia_gpu_sharing_strategy) (fb_mib(DCGM_FI_DEV_FB_RESERVED @ now(), DCGM_FI_DEV_FB_RESERVED_BYTES @ now())),\ndevice_capacity=sum by (namespace,pod,container) (max by (namespace,pod,container,UUID) (\n  label_replace(label_replace(capacity_available,\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"))) * 1048576,\nwhole_request=device_capacity and on (namespace,pod,container) (kube_pod_container_resource_requests{resource=\"nvidia_com_gpu\"} @ now() > 0),\ncurrent=max by (namespace,resource_id,workload_name,workload_kind,container) (\n  (fraction_request or (whole_request unless on (namespace,pod,container) fraction_request))\n  * on (namespace,pod,container) group_left (resource_id,workload_name,workload_kind) owners),\n# Variants are periodic: select the latest policy variant, as in Workloads.\nvariants=kompass_rs_recommendations{mode=\"variants\",resource_type=\"gpu_vram_bytes\",resource_source=\"desired\",rightsizing_policy=\"$policy\"},\nlatest=last_over_time(variants[7d] @ now()) and topk by (resource_id,container,rightsizing_policy,horizontal_policy) (1,tlast_over_time(variants[7d] @ now())),\nhorizontal=max by (namespace,workload_name,workload_kind,horizontal_policy) (label_replace(actions,\"horizontal_policy\",\"$1\",\"horizontal_scaling_policy\",\"(.+)\")),\nselected=(latest and on (namespace,workload_name,workload_kind,horizontal_policy) label_match(horizontal,\"horizontal_policy\",\".+\"))\n  or (label_match(latest,\"horizontal_policy\",\"^$\") unless on (namespace,workload_name,workload_kind) label_match(horizontal,\"horizontal_policy\",\".+\")),\nrecommended=max by (namespace,resource_id,workload_name,workload_kind,container) (selected) and on (resource_id,container) rows,\ninactive_recommended=recommended unless on (resource_id,container) active,\nhistory_usage=(WITH (\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info,\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"}),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"},\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"}),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"})\n  and on (namespace,workload_name,workload_kind) rows,\n\n# Match numeric-port fractioning samples only to the Pod's sole GPU container.\nsole=owners and on (namespace,pod) (count by (namespace,pod) (owners) == 1),\nfraction=sum by (namespace,pod,container) (max by (namespace,pod,container,gpu_uuid) (fraction_devices)),\nfraction_named=label_match(fraction,\"container\",\".+\") or\n  (label_match(fraction,\"container\",\"^$\") * on (namespace,pod) group_left (container) sole),\n# Whole-GPU usage requires an attributable, explicitly unshared full device.\ndcgm_raw=fb_mib(DCGM_FI_DEV_FB_USED{UUID!=\"\"}, DCGM_FI_DEV_FB_USED_BYTES{UUID!=\"\"}),\ndcgm_current=label_replace(label_replace(dcgm_raw, \"namespace\", \"$1\", \"exported_namespace\", \"(.+)\"), \"pod\", \"$1\", \"exported_pod\", \"(.+)\"),\ndcgm_owners=max by (UUID, namespace, pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID) (dcgm_current),\ndcgm_unique=dcgm_current and on (UUID) (count by (UUID) (dcgm_owners) == 1),\ndcgm_full=dcgm_unique unless (label_match(dcgm_unique, \"GPU_I_ID\", \".+\") or label_match(dcgm_unique, \"GPU_I_PROFILE\", \".+\") or label_match(dcgm_unique, \"GPU_CI_ID\", \".+\") or label_match(dcgm_unique, \"UUID\", \"MIG-.*\")),\ndcgm_exclusive=label_match(dcgm_full, \"nvidia_gpu_sharing_strategy\", \"none\") unless on (UUID) (dcgm_current unless label_match(dcgm_current, \"nvidia_gpu_sharing_strategy\", \"none\")),\ndcgm_application=dcgm_exclusive unless label_match(dcgm_exclusive, \"namespace\", \"kai-resource-reservation\"),\ndcgm_direct=label_match(label_match(label_match(dcgm_application, \"namespace\", \".+\"), \"pod\", \".+\"), \"container\", \".+\"),\nwhole=dcgm_direct unless on (UUID) label_replace((fraction_devices >= 0) < +Inf, \"UUID\", \"$1\", \"gpu_uuid\", \"(.+)\"),\nwhole_bytes=sum by (namespace,pod,container) (max by (namespace,pod,container,UUID) (whole)) * 1048576,\nusage=(fraction_named or on (namespace,pod,container) whole_bytes)\n  * on (namespace,pod,container) group_left (resource_id,workload_name,workload_kind) owners,\nworkload_usage=max by (namespace,resource_id,workload_name,workload_kind,container) (usage)\n)\nmax_over_time(workload_usage[24h:30s] @ now()))\n)\nhistory_usage / inactive_recommended",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        },
+        {
+          "refId": "Initial",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows\n)\nrows * on (namespace,workload_name,workload_kind,container) group_left () max by (namespace,workload_name,workload_kind,container) (kompass_rs_initial_gpu_memory_request_bytes @ now())",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        },
+        {
+          "refId": "Reason",
+          "expr": "WITH (\nfb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)),\nfb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest),\nfb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),\n\n# Normalize the existing provider labels; Karpenter takes precedence.\npool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels @ now(), \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\npool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),\n# Follow the workload dashboard: choose the latest live owner, excluding stale Pods.\nowner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"} @ now()),\nowners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0)\n  * on (node_name) group_left (node_pool) pool_nodes,\npods=max by (namespace,pod,node_name,node_pool) (owners),\nrows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners),\nreplicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),\n# NVML provides the parent UUID for MIG; multiple scrapes never add devices.\nidentity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(gpu_nvml_device_identity_info @ now(),\n    \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"),\n    \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"),\n    \"node_name\",\"$1\",\"node\",\"(.+)\")),\ndcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) (\n  label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"} @ now()),\n    \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\n    \"node_name\",\"$1\",\"hostname\",\"(.+)\")),\ninventory=(identity or (dcgm_identity unless on (gpu_uuid) identity))\n  * on (node_name) group_left (node_pool) pool_nodes,\ncapacity=count(max by (physical_gpu_uuid) (inventory)),\n# Presence, including zero memory usage, establishes an allocated device.\n# The owner join excludes reservation/exporter Pods and other node pools.\nfraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"} @ now(),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\ndcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"} @ now(), DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"} @ now()),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\ndevice_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices)\n  * on (namespace,pod) group_left (node_name,node_pool) pods,\nphysical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity))\n  or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"),\noccupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),\n# Action identity uses the same namespace/name/kind mapping as Workloads.\nactions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now() > bool 0),\nactive=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions,\nactive_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"} @ now())\n  and on (namespace,workload_name,workload_kind) rows\n)\nlabel_keep(rows * on (namespace,workload_name,workload_kind) group_left (reason) topk by (namespace,workload_name,workload_kind) (1,kompass_rs_action_condition{condition=\"GPUApplicationEligible\"} @ now() == 0),\"namespace\",\"resource_id\",\"workload_name\",\"workload_kind\",\"container\",\"reason\")",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "legendFormat": ""
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "resource_id": true,
+              "workload_kind": true,
+              "Value #Reason": true,
+              "__name__": true
+            },
+            "indexByName": {
+              "workload_name": 0,
+              "namespace": 1,
+              "container": 2,
+              "Value #Replicas": 3,
+              "Value #Status": 4,
+              "Value #Since": 5,
+              "reason": 6,
+              "Value #Used": 7,
+              "Value #Current": 8,
+              "Value #Recommended": 9,
+              "Value #UtilNow": 10,
+              "Value #UtilRecommended": 11,
+              "Value #Initial": 12
+            },
+            "renameByName": {
+              "namespace": "Namespace",
+              "workload_name": "Workload",
+              "container": "Container",
+              "Value #Replicas": "Replicas",
+              "Value #Status": "Status",
+              "Value #Since": "Active since",
+              "Value #Used": "Max used · 24h",
+              "Value #Current": "Requested now",
+              "Value #Recommended": "Recommended",
+              "Value #UtilNow": "Utilization now",
+              "Value #UtilRecommended": "Utilization at recommended",
+              "Value #Initial": "Initial request",
+              "reason": "GPU condition"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "GPU rightsizing audit",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_VICTORIAMETRICS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 24,
+        "h": 10
+      },
+      "description": "Successful GPU VRAM template updates in the selected time range. An event appears in a pool when the workload had a running GPU replica there at the event timestamp. Affected replicas counts running replicas of that container across all pools at the same timestamp.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": true
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsLocal"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Request before"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Request after"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Affected replicas"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Workload"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 270
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "trace_id"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "md",
+        "footer": {
+          "show": false
+        },
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": true
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "Audit",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${DS_VICTORIAMETRICS}"
+          },
+          "editorMode": "code",
+          "expr": "WITH (\n  updates = kompass_rs_recommendations{mode=\"live\",resource_type=\"gpu_vram_bytes\",execution_state=\"successful\",trace_id!=\"\",resource_source=~\"current|desired\"},\n  values_at(d) = max by (namespace, workload_name, workload_kind, resource_id, container, trace_id, resource_source) (\n    last_over_time(updates[1ms] offset d)\n  ),\n  gpu_pods = kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"},\n  owners_at(d) = topk by (namespace,pod,container) (1, timestamp(gpu_pods offset d) and (gpu_pods offset d)),\n  pools_at(d) = max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels offset d, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")),\n  audit_row(t,d) = WITH (\n    owners = owners_at(d),\n    total = count by (resource_id,container) (group by (namespace,pod,resource_id,container) (owners)),\n    in_pool = owners and on (node_name) label_match(label_match(pools_at(d), \"node_pool\", \".+\"), \"node_pool\", `${nodepool:regex}`),\n    affected = count_values by (resource_id,container) (\"affected_replicas\", total and on (resource_id,container) in_pool)\n  )\n  values_at(d) * on (resource_id,container) group_left (affected_replicas) affected\n    * on () group_left (event_ms) count_values(\"event_ms\", vector(round(t * 1000))),\n  tick(t) = ceil(t / 30) * 30,\n  audit_at(t,d) = last_over_time((audit_row(t,d) and on () (time() == tick(t)))[60s:30s] @ (tick(t) + 30))\n)\nunion(audit_at(${gpu_audit_timestamps:join:),audit_at(}))",
+          "instant": true,
+          "range": false,
+          "format": "time_series"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns",
+            "valueLabel": "resource_source"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "affected_replicas",
+                "destinationType": "number"
+              },
+              {
+                "targetField": "event_ms",
+                "destinationType": "number"
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "resource_id": true,
+              "workload_kind": true
+            },
+            "indexByName": {
+              "event_ms": 0,
+              "workload_name": 1,
+              "namespace": 2,
+              "container": 3,
+              "current": 4,
+              "desired": 5,
+              "affected_replicas": 6,
+              "trace_id": 7
+            },
+            "renameByName": {
+              "event_ms": "Time",
+              "workload_name": "Workload",
+              "namespace": "Namespace",
+              "container": "Container",
+              "current": "Request before",
+              "desired": "Request after",
+              "affected_replicas": "Affected replicas"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "DS_VICTORIAMETRICS",
+        "label": "Datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {
+          "text": "VictoriaMetrics",
+          "value": "P4169E866C3094E38"
+        },
+        "hide": 2
+      },
+      {
+        "name": "nodepool",
+        "label": "Node pool",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_VICTORIAMETRICS}"
+        },
+        "query": "query_result(WITH ( pool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\"))) count by (node_pool) (label_match(pool_nodes_all,\"node_pool\",\".+\")))",
+        "definition": "query_result(WITH ( pool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\"))) count by (node_pool) (label_match(pool_nodes_all,\"node_pool\",\".+\")))",
+        "regex": "/node_pool=\"([^\"]+)\"/",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false,
+        "sort": 1,
+        "current": {
+          "text": "gpu",
+          "value": "gpu"
+        }
+      },
+      {
+        "name": "policy",
+        "label": "Recommendation policy",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_VICTORIAMETRICS}"
+        },
+        "query": "query_result(WITH ( fb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)), fb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest), fb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),   pool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")), pool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),  owner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}), owners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0) * on (node_name) group_left (node_pool) pool_nodes, pods=max by (namespace,pod,node_name,node_pool) (owners), rows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners), replicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),  identity=max by (gpu_uuid,physical_gpu_uuid,node_name) ( label_replace(label_replace(label_replace(gpu_nvml_device_identity_info, \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"), \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"), \"node_name\",\"$1\",\"node\",\"(.+)\")), dcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) ( label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"}), \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"), \"node_name\",\"$1\",\"hostname\",\"(.+)\")), inventory=(identity or (dcgm_identity unless on (gpu_uuid) identity)) * on (node_name) group_left (node_pool) pool_nodes, capacity=count(max by (physical_gpu_uuid) (inventory)),   fraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"},\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"), dcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"}),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"), device_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices) * on (namespace,pod) group_left (node_name,node_pool) pods, physical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity)) or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"), occupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),  actions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} > bool 0), active=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions, active_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"}) and on (namespace,workload_name,workload_kind) rows ) count by (rightsizing_policy) (last_over_time(kompass_rs_recommendations{mode=\"variants\",resource_type=\"gpu_vram_bytes\"}[7d]) and on (resource_id,container) rows))",
+        "definition": "query_result(WITH ( fb_latest(old, native)=max by (instance, UUID) (timestamp(old), timestamp(native)), fb_current(x, newest)=x unless (timestamp(x) < on (instance, UUID) group_left () newest), fb_mib(old, native)=(fb_current(native, fb_latest(old, native)) / 1048576) or on (instance, UUID, namespace, exported_namespace, pod, exported_pod, container, GPU_I_ID, GPU_I_PROFILE, GPU_CI_ID, nvidia_gpu_sharing_strategy) fb_current(old, fb_latest(old, native)),   pool_nodes_all=max by (node_name, node_pool) (label_replace(label_replace(label_replace(label_replace(label_replace(label_replace(kube_node_labels, \"node_pool\", \"$1\", \"label_pool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_kubernetes_azure_com_agentpool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_cloud_google_com_gke_nodepool\", \"(.+)\"), \"node_pool\", \"$1\", \"label_eks_amazonaws_com_nodegroup\", \"(.+)\"), \"node_pool\", \"$1\", \"label_karpenter_sh_nodepool\", \"(.+)\"), \"node_name\", \"$1\", \"node\", \"(.+)\")), pool_nodes=label_match(pool_nodes_all, \"node_pool\", \"$nodepool\"),  owner_latest=topk by (namespace,pod,container) (1, timestamp(kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}) and kompass_pod_info{gpuWorkload=\"true\",status=\"running\",namespace!=\"kai-resource-reservation\"}), owners=max by (namespace,pod,container,resource_id,workload_name,workload_kind,node_name) (owner_latest > bool 0) * on (node_name) group_left (node_pool) pool_nodes, pods=max by (namespace,pod,node_name,node_pool) (owners), rows=max by (namespace,resource_id,workload_name,workload_kind,container) (owners), replicas=count by (namespace,resource_id,workload_name,workload_kind,container) (owners),  identity=max by (gpu_uuid,physical_gpu_uuid,node_name) ( label_replace(label_replace(label_replace(gpu_nvml_device_identity_info, \"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(.+)\"), \"physical_gpu_uuid\",\"$1\",\"parent_gpu_uuid\",\"(.+)\"), \"node_name\",\"$1\",\"node\",\"(.+)\")), dcgm_identity=max by (gpu_uuid,physical_gpu_uuid,node_name) ( label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID=~\"GPU-.+\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID=~\"GPU-.+\"}), \"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"),\"physical_gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"), \"node_name\",\"$1\",\"hostname\",\"(.+)\")), inventory=(identity or (dcgm_identity unless on (gpu_uuid) identity)) * on (node_name) group_left (node_pool) pool_nodes, capacity=count(max by (physical_gpu_uuid) (inventory)),   fraction_devices=label_replace(label_replace(gpu_fractioning_gpu_memory_used_bytes{exported_namespace!=\"\",exported_pod!=\"\",gpu_uuid!=\"\"},\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"), dcgm_devices=label_replace(label_replace(label_replace(fb_mib(DCGM_FI_DEV_FB_TOTAL{UUID!=\"\"}, DCGM_FI_DEV_FB_CAPACITY_BYTES{UUID!=\"\"}),\"namespace\",\"$1\",\"exported_namespace\",\"(.+)\"),\"pod\",\"$1\",\"exported_pod\",\"(.+)\"),\"gpu_uuid\",\"$1\",\"UUID\",\"(.+)\"), device_pods=group by (namespace,pod,gpu_uuid) (fraction_devices or dcgm_devices) * on (namespace,pod) group_left (node_name,node_pool) pods, physical=(device_pods * on (gpu_uuid) group_left (physical_gpu_uuid) max by (gpu_uuid,physical_gpu_uuid) (identity)) or label_replace((device_pods unless on (gpu_uuid) identity),\"physical_gpu_uuid\",\"$1\",\"gpu_uuid\",\"(GPU-.+)\"), occupied=count(max by (physical_gpu_uuid) (label_match(physical,\"physical_gpu_uuid\",\".+\"))) or ((capacity * 0) unless on () count(owners)),  actions=max by (namespace,workload_name,workload_kind,rightsizing_policy,horizontal_scaling_policy) (kompass_rs_action_info{cr_kind=\"Action\",rightsizing_policy!=\"\"} > bool 0), active=rows * on (namespace,workload_name,workload_kind) group_left (rightsizing_policy,horizontal_scaling_policy) actions, active_since=max by (namespace,workload_name,workload_kind) (kompass_rs_action_rightsizing_active_since_timestamp_seconds{cr_kind=\"Action\",rightsizing_policy!=\"\"}) and on (namespace,workload_name,workload_kind) rows ) count by (rightsizing_policy) (last_over_time(kompass_rs_recommendations{mode=\"variants\",resource_type=\"gpu_vram_bytes\"}[7d]) and on (resource_id,container) rows))",
+        "regex": "/rightsizing_policy=\"([^\"]+)\"/",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false,
+        "sort": 1,
+        "current": {
+          "text": "balanced",
+          "value": "balanced"
+        }
+      },
+      {
+        "name": "gpu_stats_chunks",
+        "type": "query",
+        "hide": 2,
+        "skipUrlSync": true,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_VICTORIAMETRICS}"
+        },
+        "query": "query_result(WITH (lo=ceil(${__from}/900000)*900-900,hi=ceil(${__to}/900000)*900, breaks=last_over_time((count_values(\"end_s\",time()))[6h900s${__range_ms}ms:6h] @ hi), endpoints=label_value(breaks or count_values(\"end_s\",hi),\"end_s\"), span=((endpoints > lo and endpoints <= hi)-clamp_min(floor((endpoints-1)/21600)*21600,lo))) label_join(count_values by(end_s)(\"span\",span),\"bounds\",\",\",\"end_s\",\"span\"))",
+        "definition": "query_result(WITH (lo=ceil(${__from}/900000)*900-900,hi=ceil(${__to}/900000)*900, breaks=last_over_time((count_values(\"end_s\",time()))[6h900s${__range_ms}ms:6h] @ hi), endpoints=label_value(breaks or count_values(\"end_s\",hi),\"end_s\"), span=((endpoints > lo and endpoints <= hi)-clamp_min(floor((endpoints-1)/21600)*21600,lo))) label_join(count_values by(end_s)(\"span\",span),\"bounds\",\",\",\"end_s\",\"span\"))",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allowCustomValue": false,
+        "regex": "/bounds=\"([0-9]+,[0-9]+)\"/",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "description": "Split stats into six-hour queries. Each range keeps every 30-second sample."
+      },
+      {
+        "name": "gpu_audit_chunks",
+        "type": "query",
+        "hide": 2,
+        "skipUrlSync": true,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_VICTORIAMETRICS}"
+        },
+        "query": "query_result(WITH (lo=floor(${__from} / 30000)*30-30, hi=ceil(${__to} / 30000)*30, weeks=last_over_time((count_values(\"end_s\",time()))[7d${__range_ms}ms:7d] @ hi), ends=label_value(weeks or count_values(\"end_s\",hi),\"end_s\"), width=clamp_max((ends > lo and ends <= hi) - lo,604800)) label_join(count_values by (end_s)(\"width_s\",width),\"bounds\",\",\",\"end_s\",\"width_s\"))",
+        "definition": "query_result(WITH (lo=floor(${__from} / 30000)*30-30, hi=ceil(${__to} / 30000)*30, weeks=last_over_time((count_values(\"end_s\",time()))[7d${__range_ms}ms:7d] @ hi), ends=label_value(weeks or count_values(\"end_s\",hi),\"end_s\"), width=clamp_max((ends > lo and ends <= hi) - lo,604800)) label_join(count_values by (end_s)(\"width_s\",width),\"bounds\",\",\",\"end_s\",\"width_s\"))",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allowCustomValue": false,
+        "regex": "/bounds=\"([0-9]+,[0-9]+)\"/",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "description": "Split long time ranges into at most seven days per 30-second subquery. Bounds are end time and duration in seconds."
+      },
+      {
+        "name": "gpu_audit_dense_windows",
+        "type": "query",
+        "hide": 2,
+        "skipUrlSync": true,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_VICTORIAMETRICS}"
+        },
+        "query": "query_result(WITH (events=kompass_rs_recommendations{mode=\"live\",resource_type=\"gpu_vram_bytes\",execution_state=\"successful\",trace_id!=\"\",resource_source=~\"current|desired\"}, busy=count_over_time(events[30s]) > 2, bucket=count_values(\"audit_ts\", busy * 0 + time()), scan(t,d)=last_over_time(bucket[d:30s] @ t)) max by (audit_ts) (scan(${gpu_audit_chunks:join:),scan(})) or label_set(vector(1), \"audit_ts\", \"0\"))",
+        "definition": "query_result(WITH (events=kompass_rs_recommendations{mode=\"live\",resource_type=\"gpu_vram_bytes\",execution_state=\"successful\",trace_id!=\"\",resource_source=~\"current|desired\"}, busy=count_over_time(events[30s]) > 2, bucket=count_values(\"audit_ts\", busy * 0 + time()), scan(t,d)=last_over_time(bucket[d:30s] @ t)) max by (audit_ts) (scan(${gpu_audit_chunks:join:),scan(})) or label_set(vector(1), \"audit_ts\", \"0\"))",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allowCustomValue": false,
+        "regex": "/audit_ts=\"([0-9]+(?:\\.[0-9]+)?)\"/",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "description": "30-second buckets with three or more samples on the same audit series. Only these buckets need a millisecond scan."
+      },
+      {
+        "name": "gpu_audit_timestamps",
+        "type": "query",
+        "hide": 2,
+        "skipUrlSync": true,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${DS_VICTORIAMETRICS}"
+        },
+        "query": "query_result(WITH ( events=kompass_rs_recommendations{mode=\"live\",resource_type=\"gpu_vram_bytes\",execution_state=\"successful\",trace_id!=\"\",resource_source=~\"current|desired\"}, first=count_values(\"audit_ts\", tfirst_over_time(events[30s])), last=count_values(\"audit_ts\", tlast_over_time(events[30s])), point(d)=count_values(\"audit_ts\", tlast_over_time(events[1ms] offset d)), dense(t)=last_over_time((max by (audit_ts) (point(0ms),point(1ms),point(2ms),point(3ms),point(4ms)))[30s:5ms] @ t), scan(t,d)=last_over_time((first or last)[d:30s] @ t), times=max by (audit_ts) (scan(${gpu_audit_chunks:join:),scan(})) or max by (audit_ts) (dense(${gpu_audit_dense_windows:join:),dense(})), ts=label_value(times,\"audit_ts\"), selected=(ts >= ${__from} / 1000 and ts <= ${__to} / 1000) or label_set(vector(0),\"audit_ts\",\"0\"), delay=count_values by (audit_ts)(\"delay_ms\",round((ceil(selected/30)*30-selected)*1000))) label_join(label_join(label_set(delay,\"unit\",\"ms\"),\"offset\",\"\",\"delay_ms\",\"unit\"),\"lookup\",\",\",\"audit_ts\",\"offset\"))",
+        "definition": "query_result(WITH ( events=kompass_rs_recommendations{mode=\"live\",resource_type=\"gpu_vram_bytes\",execution_state=\"successful\",trace_id!=\"\",resource_source=~\"current|desired\"}, first=count_values(\"audit_ts\", tfirst_over_time(events[30s])), last=count_values(\"audit_ts\", tlast_over_time(events[30s])), point(d)=count_values(\"audit_ts\", tlast_over_time(events[1ms] offset d)), dense(t)=last_over_time((max by (audit_ts) (point(0ms),point(1ms),point(2ms),point(3ms),point(4ms)))[30s:5ms] @ t), scan(t,d)=last_over_time((first or last)[d:30s] @ t), times=max by (audit_ts) (scan(${gpu_audit_chunks:join:),scan(})) or max by (audit_ts) (dense(${gpu_audit_dense_windows:join:),dense(})), ts=label_value(times,\"audit_ts\"), selected=(ts >= ${__from} / 1000 and ts <= ${__to} / 1000) or label_set(vector(0),\"audit_ts\",\"0\"), delay=count_values by (audit_ts)(\"delay_ms\",round((ceil(selected/30)*30-selected)*1000))) label_join(label_join(label_set(delay,\"unit\",\"ms\"),\"offset\",\"\",\"delay_ms\",\"unit\"),\"lookup\",\",\",\"audit_ts\",\"offset\"))",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allowCustomValue": false,
+        "regex": "/lookup=\"([0-9]+(?:\\.[0-9]+)?,[0-9]+ms)\"/",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": [],
+        "description": "Distinct source event timestamps inside the selected range, including both endpoints."
+      }
+    ]
+  }
+}

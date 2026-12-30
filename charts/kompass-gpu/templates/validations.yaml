@@ -1,0 +1,91 @@
+{{- if ne .Values.global.gpuSharingMode "NvFractions" -}}
+{{- fail "gpu requires global.gpuSharingMode=NvFractions" -}}
+{{- end -}}
+{{- $fraction := index .Values "gpu-fractioning" -}}
+{{- $operator := index .Values "gpu-operator" -}}
+{{- $kai := index .Values "kai-scheduler" -}}
+{{- if $kai.enabled -}}
+{{- if not $kai.defaultShard.enabled -}}
+{{- fail "Kompass-managed KAI requires gpu.kai-scheduler.defaultShard.enabled=true to schedule GPU workloads." -}}
+{{- end -}}
+{{- $queue := $kai.defaultQueue -}}
+{{- if not $queue.createDefaultQueue -}}
+  {{- fail "Kompass-managed KAI requires gpu.kai-scheduler.defaultQueue.createDefaultQueue=true for workloads without a queue label." -}}
+{{- end -}}
+{{- if eq $queue.parentName $queue.childName -}}
+  {{- fail "gpu.kai-scheduler.defaultQueue.parentName and childName must be different." -}}
+{{- end -}}
+{{- /* Non-preemptible workloads need guaranteed quota at every level. */ -}}
+{{- range $level := list "parentResources" "childResources" -}}
+  {{- $quota := (index $queue $level).gpu.quota | float64 -}}
+  {{- if and (ne $quota -1.0) (le $quota 0.0) -}}
+    {{- fail (printf "gpu.kai-scheduler.defaultQueue.%s.gpu.quota must be positive or -1 (unlimited)." $level) -}}
+  {{- end -}}
+{{- end -}}
+{{- $admission := $kai.admission | default dict -}}
+{{- $class := dig "gpuFractionRuntimeClassName" (dig "gpuPodRuntimeClassName" "nvidia" $admission) $admission -}}
+{{- if ne $class "nvidia" -}}
+{{- fail "Set gpu.kai-scheduler.admission.gpuFractionRuntimeClassName=nvidia so KAI automatically assigns the runtime class to new fractional Pods." -}}
+{{- end -}}
+{{- if or $kai.kaiConfig.render $kai.kaiConfigDeployer.enabled $kai.postCleanup.enabled $kai.topologyMigration.enabled -}}
+{{- fail "gpu configuration and cleanup are managed by Kompass lifecycle; KAI render/deployer/postCleanup/topologyMigration must remain disabled" -}}
+{{- end -}}
+{{- end -}}
+
+{{- if .Values.global.nvFractions.set -}}
+{{- fail "gpu manages fractioning as a sibling dependency; global.nvFractions.set must remain false to avoid installing it twice" -}}
+{{- end -}}
+{{- if $fraction.enabled -}}
+{{- if $fraction.skipGpuStackVersionChecks -}}
+{{- fail "gpu requires fractioning skipGpuStackVersionChecks=false" -}}
+{{- end -}}
+{{- if not $fraction.metricsAgent.enabled -}}
+{{- fail "GPU rightsizing requires gpu.gpu-fractioning.metricsAgent.enabled=true to measure per-container GPU memory usage." -}}
+{{- end -}}
+{{- if ne $fraction.runtimeClassName "nvidia" -}}
+{{- fail "Set gpu.gpu-fractioning.runtimeClassName=nvidia so the managed fractioning daemons use the NVIDIA runtime." -}}
+{{- end -}}
+{{- end -}}
+
+{{- if $operator.enabled -}}
+{{- if (index $operator "node-feature-discovery").postDeleteCleanup -}}
+{{- fail "gpu requires NFD postDeleteCleanup=false to preserve external node metadata" -}}
+{{- end -}}
+
+{{- if and $operator.operator.version (not (semverCompare ">=26.7.1" (trimPrefix "v" $operator.operator.version))) -}}
+{{- fail "gpu requires GPU Operator v26.7.1+" -}}
+{{- end -}}
+{{- if $operator.operator.cleanupCRD -}}
+{{- fail "gpu requires GPU Operator cleanupCRD=false to retain CRDs on uninstall" -}}
+{{- end -}}
+{{- if or $operator.gpuCluster.deployCR (not $operator.clusterPolicy.deployCR) -}}
+{{- fail "gpu NvFractions requires the ClusterPolicy device-plugin stack; GPUCluster DRA mode is not supported" -}}
+{{- end -}}
+{{- if or $operator.driver.nvidiaDriverCRD.enabled $operator.driver.usePrecompiled -}}
+{{- fail "gpu currently manages drivers through ClusterPolicy; driver CR and precompiled branch-only versions are not supported" -}}
+{{- end -}}
+{{- if not $operator.cdi.enabled -}}
+{{- fail "gpu requires gpu-operator.cdi.enabled=true" -}}
+{{- end -}}
+{{- if $operator.cdi.nriPluginEnabled -}}
+{{- fail "Set gpu.gpu-operator.cdi.nriPluginEnabled=false for the Kompass NvFractions runtime-class configuration. Keep host NRI enabled for fractiond. With toolkit NRI injection enabled, KAI disables automatic runtime-class assignment." -}}
+{{- end -}}
+{{- if and $operator.driver.enabled (not (regexMatch "^[0-9]+\\.[0-9]+\\.[0-9]+$" $operator.driver.version)) -}}
+{{- fail "gpu driver.version must be an exact NVIDIA driver version, for example 615.71.09" -}}
+{{- end -}}
+{{- if and $operator.driver.enabled (lt (int (first (splitList "." $operator.driver.version))) 615) -}}
+{{- fail "gpu enforced fractioning requires NVIDIA driver r615+" -}}
+{{- end -}}
+{{- if and $operator.driver.enabled (ne $operator.driver.kernelModuleType "open") -}}
+{{- fail "gpu r615+ driver containers require driver.kernelModuleType=open" -}}
+{{- end -}}
+{{- if not (semverCompare ">=1.20.1" (trimPrefix "v" $operator.toolkit.version)) -}}
+{{- fail "gpu requires NVIDIA container toolkit v1.20.1+" -}}
+{{- end -}}
+{{- if not (semverCompare ">=0.20.1" (trimPrefix "v" $operator.devicePlugin.version)) -}}
+{{- fail "gpu requires NVIDIA device plugin v0.20.1+" -}}
+{{- end -}}
+{{- if (index $operator "node-feature-discovery").topologyUpdater.enable -}}
+{{- fail "gpu does not manage NFD topology-updater CRDs; topologyUpdater.enable must remain false" -}}
+{{- end -}}
+{{- end -}}

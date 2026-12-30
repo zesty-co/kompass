@@ -8,6 +8,7 @@ templates:
   - templates/guardian/guardian.yaml
   - templates/recommendations-maker/recommendations-maker.yaml
   - templates/config/pilotConfigmap.yaml
+  - templates/action-taker/role.yaml
   - templates/metrics-exporter/metrics-exporter.yaml
   - templates/bridge-data-exporter/bridge-data-exporter.yaml
   - templates/hooks/pre-upgrade-apply-crds.yaml

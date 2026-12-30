@@ -75,9 +75,10 @@ data:
   MANAGER_PORT: "{{ .Values.insights.grpc.port }}"
   SERVER_HOST: "{{ .Values.insights.service }}"
   SERVER_PORT: "{{ .Values.insights.grpc.server.port }}"
-  BRIDGE_ENABLED: {{ (index .Values.global "kompass-bridge").enabled | quote }}
-  BRIDGE_HOST: {{ (index .Values.global "kompass-bridge").name | quote }}
-  BRIDGE_PORT: {{ (index .Values.global "kompass-bridge").service.grpc_port | quote }}
+  {{- $bridge := index .Values.global "kompass-bridge" | default dict }}
+  BRIDGE_ENABLED: {{ $bridge.enabled | quote }}
+  BRIDGE_HOST: {{ $bridge.name | quote }}
+  BRIDGE_PORT: {{ ($bridge.service | default dict).grpc_port | default "" | quote }}
   SECRET_NAME: "{{ .Values.insights.secret }}"
   UPDATER: "{{ include "zesty-k8s.fullname" . }}-updater"
   VICTORIAMETRICS_URL: {{ include "zesty-k8s.victoriaMetrics.endpoint" . | quote }}

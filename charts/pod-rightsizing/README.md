@@ -26,6 +26,24 @@ The Kompass Pod Rightsizing solution does the following:
 
 Follow the installation instructions of [Kompass](https://github.com/zesty-co/kompass).
 
+## GPU metrics collection
+
+Set `rightsizing.gpu.enabled=true` in the Kompass umbrella (`gpu.enabled=true`
+inside this child chart) to enable GPU inventory/NVML collection, the NVML scrape
+job, GPU bridge export and the associated service account and RBAC. The umbrella
+installs the GPU stack and supplies its DCGM scrape job, so this chart omits its
+own DCGM job in that mode. Installing this child alone does not install KAI or
+the GPU Operator; use the umbrella for the complete stack.
+
+For independent metrics-only collection, leave `gpu.enabled=false` and set
+`gpuMetrics.enabled=true`. This preserves both the existing DCGM scrape job and
+NVML collection. With both flags false, no GPU collection resources are rendered;
+JVM collection remains independent. When the stack flag is true, setting
+`gpuMetrics.enabled=false` cannot disable GPU collection.
+
+This behavior implements the requested single GPU enablement flag directly in
+the chart; dependency archives require no modification.
+
 ## Add Workloads for Pod Rightsizing
 
 To enable Pod Rightsizing for specific workloads, create or update a `Policy` Custom Resource under the `spec` section.
@@ -133,7 +151,7 @@ Image pull secret behavior:
 
 For production enablement, observability, GitOps/Argo CD ownership, emergency
 floor overrides, and the required benchmark and real-cluster QA gate, see the
-[Guardian rollout and operator handoff](../../docs/guardian-operator-handoff.md).
+[Guardian rollout and operator handoff](../../docs/misc/guardian-operator-handoff.md).
 
 CPU rescue requires both `cpuThrottlingRatio` (default `0.3`) and `cpuThrottlingRate` (default `0.1`) to pass in each of four consecutive qualifying windows. `cpuThrottlingRate` is the increase in `container_cpu_cfs_throttled_seconds_total` divided by elapsed cAdvisor sample seconds, not the configured scrape interval. At the default rate, a 15-second sample window requires at least 1.5 accumulated throttled seconds. Both settings are reloadable through Guardian parameters. The rate must be finite and positive; values above 1 are allowed because throttling can accumulate across CPU run queues. It is not a percentage of application slowdown. A window below either threshold resets the consecutive-window count; repeated or older samples do not advance it.
 
@@ -254,7 +272,7 @@ Recommendation Maker adds `node_resource_id` and `capacity_type` to
 `kompass_pod_info`. On the first metrics scrape it uses the existing `POD_NAME` and `POD_NAMESPACE`
 environment variables to read its Pod and hosting Node from the controller-runtime
 cache. It determines the provider from `spec.providerID` (`aws://`, `azure://`,
-`gce://`, or an Oracle instance OCID) and retains that value in the application
+`gce://`, or an Oracle instance OCID with an optional `oci://` prefix) and retains that value in the application
 after discovery. No Secret lookup or cloud metadata
 request is needed.
 

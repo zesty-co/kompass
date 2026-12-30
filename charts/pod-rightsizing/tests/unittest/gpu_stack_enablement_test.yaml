@@ -1,0 +1,302 @@
+suite: GPU stack collection enablement
+release:
+  name: ci
+  namespace: zesty-system
+templates:
+  - templates/bridge-data-exporter/bridge-data-exporter.yaml
+  - templates/bridge-data-exporter/gpu-pod-nvml-exporter.yaml
+  - templates/bridge-data-exporter/service_account.yaml
+  - templates/bridge-data-exporter/role.yaml
+  - templates/bridge-data-exporter/role_binding.yaml
+  - templates/bridge-data-exporter/cluster_role.yaml
+  - templates/bridge-data-exporter/cluster_role_binding.yaml
+  - templates/config/custom-scrape.yaml
+tests:
+  - it: renders 0 documents for defaults in bridge-data-exporter.yaml
+    template: templates/bridge-data-exporter/bridge-data-exporter.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders 0 documents for defaults in gpu-pod-nvml-exporter.yaml
+    template: templates/bridge-data-exporter/gpu-pod-nvml-exporter.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders 0 documents for defaults in service_account.yaml
+    template: templates/bridge-data-exporter/service_account.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders 0 documents for defaults in role.yaml
+    template: templates/bridge-data-exporter/role.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders 0 documents for defaults in role_binding.yaml
+    template: templates/bridge-data-exporter/role_binding.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders 0 documents for defaults in cluster_role.yaml
+    template: templates/bridge-data-exporter/cluster_role.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders 0 documents for defaults in cluster_role_binding.yaml
+    template: templates/bridge-data-exporter/cluster_role_binding.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders 0 documents for defaults in custom-scrape.yaml
+    template: templates/config/custom-scrape.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders 1 documents for stack flag alone in bridge-data-exporter.yaml
+    template: templates/bridge-data-exporter/bridge-data-exporter.yaml
+    set:
+      gpu.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: GPU_ENABLED
+            value: "true"
+
+  - it: renders 2 documents for stack flag alone in gpu-pod-nvml-exporter.yaml
+    template: templates/bridge-data-exporter/gpu-pod-nvml-exporter.yaml
+    set:
+      gpu.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  - it: renders 1 documents for stack flag alone in service_account.yaml
+    template: templates/bridge-data-exporter/service_account.yaml
+    set:
+      gpu.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack flag alone in role.yaml
+    template: templates/bridge-data-exporter/role.yaml
+    set:
+      gpu.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack flag alone in role_binding.yaml
+    template: templates/bridge-data-exporter/role_binding.yaml
+    set:
+      gpu.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack flag alone in cluster_role.yaml
+    template: templates/bridge-data-exporter/cluster_role.yaml
+    set:
+      gpu.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack flag alone in cluster_role_binding.yaml
+    template: templates/bridge-data-exporter/cluster_role_binding.yaml
+    set:
+      gpu.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack flag alone in custom-scrape.yaml
+    template: templates/config/custom-scrape.yaml
+    set:
+      gpu.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'job_name: gpu-pod-nvml-exporter'
+      - notMatchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'job_name: dcgm-exporter'
+
+  - it: renders 1 documents for stack with metrics flag false in bridge-data-exporter.yaml
+    template: templates/bridge-data-exporter/bridge-data-exporter.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: GPU_ENABLED
+            value: "true"
+
+  - it: renders 2 documents for stack with metrics flag false in gpu-pod-nvml-exporter.yaml
+    template: templates/bridge-data-exporter/gpu-pod-nvml-exporter.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  - it: renders 1 documents for stack with metrics flag false in service_account.yaml
+    template: templates/bridge-data-exporter/service_account.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack with metrics flag false in role.yaml
+    template: templates/bridge-data-exporter/role.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack with metrics flag false in role_binding.yaml
+    template: templates/bridge-data-exporter/role_binding.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack with metrics flag false in cluster_role.yaml
+    template: templates/bridge-data-exporter/cluster_role.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack with metrics flag false in cluster_role_binding.yaml
+    template: templates/bridge-data-exporter/cluster_role_binding.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for stack with metrics flag false in custom-scrape.yaml
+    template: templates/config/custom-scrape.yaml
+    set:
+      gpu.enabled: true
+      gpuMetrics.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'job_name: gpu-pod-nvml-exporter'
+      - notMatchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'job_name: dcgm-exporter'
+
+  - it: renders 1 documents for metrics only in bridge-data-exporter.yaml
+    template: templates/bridge-data-exporter/bridge-data-exporter.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - contains:
+          path: spec.jobTemplate.spec.template.spec.containers[0].env
+          content:
+            name: GPU_ENABLED
+            value: "true"
+
+  - it: renders 2 documents for metrics only in gpu-pod-nvml-exporter.yaml
+    template: templates/bridge-data-exporter/gpu-pod-nvml-exporter.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  - it: renders 1 documents for metrics only in service_account.yaml
+    template: templates/bridge-data-exporter/service_account.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for metrics only in role.yaml
+    template: templates/bridge-data-exporter/role.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for metrics only in role_binding.yaml
+    template: templates/bridge-data-exporter/role_binding.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for metrics only in cluster_role.yaml
+    template: templates/bridge-data-exporter/cluster_role.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for metrics only in cluster_role_binding.yaml
+    template: templates/bridge-data-exporter/cluster_role_binding.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: renders 1 documents for metrics only in custom-scrape.yaml
+    template: templates/config/custom-scrape.yaml
+    set:
+      gpu.enabled: false
+      gpuMetrics.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'job_name: gpu-pod-nvml-exporter'
+      - matchRegex:
+          path: data["gpu.yaml"]
+          pattern: 'job_name: dcgm-exporter'
